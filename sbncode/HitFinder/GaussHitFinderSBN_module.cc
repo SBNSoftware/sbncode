@@ -304,7 +304,7 @@ namespace hit {
     tbb::parallel_for(
       static_cast<std::size_t>(0),
       channelROIVecHandle->size(),
-      [&](size_t& channelROIIter) {
+      [&](size_t channelROIIter) {
         // ####################################
         // ### Getting this particular channelROI ###
         // ####################################
@@ -334,7 +334,7 @@ namespace hit {
         tbb::parallel_for(
           static_cast<std::size_t>(0),
           signalROI.n_ranges(),
-          [&](size_t& rangeIter) {
+          [&](size_t rangeIter) {
             const auto& range = signalROI.range(rangeIter);
             // ROI start time
             raw::TDCtick_t roiFirstBinTick = range.begin_index();
