@@ -7,6 +7,7 @@
 //
 ////////////////////////////////////////////////////////////////////////
 #include "sbncode/FlashMatch/FlashPredict.hh"
+#include "nurandom/RandomUtils/NuRandomService.h"
 
 FlashPredict::FlashPredict(fhicl::ParameterSet const& p)
   : EDProducer{p}
@@ -82,6 +83,9 @@ FlashPredict::FlashPredict(fhicl::ParameterSet const& p)
   , fOpDetNormalizer((fSBND) ? 4 : 1)
   , fTermThreshold(p.get<double>("ThresholdTerm", 30.))
 {
+  fFlashXEngine = &art::ServiceHandle<rndm::NuRandomService>()->registerAndSeedEngine(
+    createEngine(0, "HepJamesRandom", "FlashX"), "HepJamesRandom", "FlashX", p, "FlashXSeed").get();
+  fFlashXRand = std::make_unique<TRandom3>(1);
   produces< std::vector<sbn::SimpleFlashMatch> >();
   produces< art::Assns <recob::PFParticle, sbn::SimpleFlashMatch> >();
 
@@ -160,6 +164,9 @@ FlashPredict::FlashPredict(fhicl::ParameterSet const& p)
 
 void FlashPredict::produce(art::Event& evt)
 {
+  // Reseed the flash-x sampling from the event engine
+  const unsigned int flashx_seed = static_cast<unsigned int>(*fFlashXEngine);
+  fFlashXRand->SetSeed(flashx_seed ? flashx_seed : 1);
   // sFM is an alias for sbn::SimpleFlashMatch
   std::unique_ptr< std::vector<sFM> >
     sFM_v(new std::vector<sFM>);
@@ -1307,7 +1314,7 @@ std::tuple<double, double> FlashPredict::xEstimateAndRMS(
     auto metric_px = std::make_unique<TH1D>(
       *(metric_h2->ProjectionX("metric_px", low_bin, high_bin)));
     if(metric_px->GetEntries() > kMinEntriesInProjection){
-      double metric_hypoX = metric_px->GetRandom();
+      double metric_hypoX = metric_px->GetRandom(fFlashXRand.get());
       // metric_hypoX = metric_px->GetMean(); // TODO: which one is more justified?
       double metric_rmsX = metric_px->GetRMS();
       if(metric_rmsX < fXBinWidth/2.){//something went wrong // TODO: better test to see if things are OK
