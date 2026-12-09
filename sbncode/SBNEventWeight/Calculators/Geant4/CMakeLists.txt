@@ -13,8 +13,9 @@ art_make_library(
     art_root_io::TFileService_service
     larcore::Geometry_Geometry_service
     cetlib_except::cetlib_except
-    ReweightBaseLib
-    PropBaseLib
+    Geant4::G4ptl
+    geant4reweight::ReweightBaseLib
+    geant4reweight::PropBaseLib
     ROOT::Tree
 )
 

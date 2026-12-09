@@ -1,15 +1,14 @@
 //////////////////////////////////////////////////////////////////
-// \file     CAFMaker_module.cc
-/// \brief   This module creates Common Analysis Files.
-//           Inspired by the NOvA CAFMaker package
-// \author  $Author: psihas@fnal.gov
+/// \file     CAFMaker_module.cc
+/// \brief    This module creates Common Analysis Files.
+///           Inspired by the NOvA CAFMaker package
+/// \author   psihas@fnal.gov
 //////////////////////////////////////////////////////////////////
 
 // ---------------- TO DO ----------------
 //
 // - Add in cycle and batch to params
 // - Move this list some place useful
-// - Add reco.CRT branch
 // ---------------------------------------
 
 
@@ -19,6 +18,8 @@
 #include "sbncode/CAFMaker/FillReco.h"
 #include "sbncode/CAFMaker/FillExposure.h"
 #include "sbncode/CAFMaker/FillTrigger.h"
+#include "sbncode/CAFMaker/TimeRefShifters.h"
+#include "sbncode/CAFMaker/SRDefaults.h"
 #include "sbncode/CAFMaker/Utils.h"
 #include "sbncode/CAFMaker/FillBlip.h"
 #include "sbncode/CAFMaker/FillQELambda.h"
@@ -42,6 +43,7 @@
 #endif
 
 #include "ifdh_art/IFDHService/IFDH_service.h"
+#include "dk2nu/tree/dk2nu.h"
 
 #include "dk2nu/tree/dk2nu.h"
 
@@ -71,6 +73,7 @@
 #include "lardataalg/DetectorInfo/DetectorPropertiesStandard.h"
 #include "lardata/DetectorInfoServices/DetectorPropertiesService.h"
 #include "larcore/CoreUtils/ServiceUtil.h"
+#include "larcorealg/CoreUtils/DebugUtils.h" // lar::debug
 #include "larevt/SpaceCharge/SpaceCharge.h"
 #include "larevt/SpaceChargeServices/SpaceChargeService.h"
 
@@ -120,6 +123,8 @@
 #include "sbnobj/Common/POTAccounting/BNBSpillInfo.h"
 #include "sbnobj/Common/POTAccounting/EXTCountInfo.h"
 #include "sbnobj/Common/POTAccounting/NuMISpillInfo.h"
+#include "sbncode/BeamSpillInfoRetriever/POTTools.h"
+#include "artdaq-core/Data/ContainerFragment.hh"
 #include "sbnobj/Common/Trigger/ExtraTriggerInfo.h"
 #include "sbnobj/Common/Reco/CRUMBSResult.h"
 #include "sbnobj/Common/Reco/OpT0FinderResult.h"
@@ -336,9 +341,25 @@ class CAFMaker : public art::EDProducer {
   void InitVolumes(); ///< Initialize volumes from Gemotry service
   void InitCRTMapping(); ///< Initialize CRT mapping
 
-  void FixPMTReferenceTimes(StandardRecord &rec, double PMT_reference_time);
-  void FixCRTReferenceTimes(StandardRecord &rec, double CRTT0_reference_time, double CRTT1_reference_time);
-
+  /**
+   * @brief Returns the absolute timestamps of beam and trigger times
+   * @param clock_data LArSoft timing information
+   * @param trigger a trigger object
+   * @param extra extra information for the same `trigger`
+   * @return absolute timestamps of beam and trigger times [ns]
+   * 
+   * The relation between absolute timestamps and relative times is extracted
+   * from the beam gate time in `trigger` and `extra`. That relation is then
+   * used to convert the beam and trigger times from the reference time system
+   * (`detinfo::DetectorClocksData::BeamGateTime()` and
+   * `detinfo::DetectorClocksData::TriggerTime()`).
+   */
+  std::pair<std::int64_t, std::int64_t> getReferenceTimestamps(
+    detinfo::DetectorClocksData const& clock_data,
+    raw::Trigger const& trigger, sbn::ExtraTriggerInfo const& extra
+    ) const;
+  
+  /// Applies a reference time shift (subtracting `refTimeOffset`)
   void SBNDShiftCRTReference(StandardRecord &rec, double SBNDFrame) const;
   void SBNDShiftPMTReference(StandardRecord &rec, double SBNDFrame) const;
 
@@ -363,13 +384,19 @@ class CAFMaker : public art::EDProducer {
   art::FindOneP<T> FindOnePStrict(const U& from, const art::Event& evt,
 				  const art::InputTag& label) const;
 
+  template <class T, class U>
+  art::FindOneP<T> FindOnePStrictSingle(const U& from, const art::Event& evt,
+                                        const art::InputTag& label) const;
+
   template <class T, class D, class U>
   art::FindOneP<T, D> FindOnePDStrict(const U& from,
                                       const art::Event& evt,
                                       const art::InputTag& tag) const;
 
-  /// \brief Retrieve an object from an association, with error handling
+  /// \brief Makes a copy of an object from an association, with error handling
   ///
+  /// This function attempts to make a copy into `ret` of the first of the
+  /// objects in the association to `from`.
   /// This can go wrong in two ways: either the FindManyP itself is
   /// invalid, or the result for the requested index is empty. In most
   /// cases these have the same response, so conflating them here
@@ -377,23 +404,28 @@ class CAFMaker : public art::EDProducer {
   ///
   /// \param      fm  The FindManyP object describing the association
   /// \param      idx Which element of the FindManyP to look it
-  /// \param[out] ret The product retrieved
+  /// \param[out] ret Where to copy the product retrieved
   /// \return          Whether \a ret was filled
   template <class T>
   bool GetAssociatedProduct(const art::FindManyP<T>& fm, int idx, T& ret) const;
 
-  /// Equivalent of evt.getByLabel(label, handle) except failedToGet
+  /// Equivalent of evt.getByLabel(tag, handle) except failedToGet
   /// prints a message and aborts if StrictMode is true.
   template <class EvtT, class T>
-  void GetByLabelStrict(const EvtT& evt, const std::string& label,
+  void GetByLabelStrict(const EvtT& evt, const art::InputTag& tag,
                         art::Handle<T>& handle) const;
 
-  /// Equivalent of evt.getByLabel(label, handle) except failedToGet
+  /// Equivalent of evt.getByLabel(tag, handle) except failedToGet
   /// prints a message.
-  template <class T>
-  void GetByLabelIfExists(const art::Event& evt, const std::string& label,
+  template <class EvtT, class T>
+  void GetByLabelIfExists(const EvtT& evt, const art::InputTag& tag,
                           art::Handle<T>& handle) const;
 
+  /// Equivalent of evt.getHandle(tag) except that if `StrictMode` is set
+  /// when `failedToGet()` is `true` prints a message and aborts.
+  template <class T, class EvtT>
+  art::Handle<T> GetHandleStrict(const EvtT& evt, const art::InputTag& tag) const;
+  
   /// \param      pset The parameter set
   /// \param      name Pass "foo.bar.baz" as {"foo", "bar", "baz"}
   /// \param[out] ret  Value of the key, not set if we return false
@@ -530,6 +562,34 @@ void CAFMaker::BlindEnergyParameters(StandardRecord* brec) {
       }
     }
   }
+}
+
+std::pair<std::int64_t, std::int64_t> CAFMaker::getReferenceTimestamps(
+  detinfo::DetectorClocksData const& clock_data,
+  raw::Trigger const& trigger, sbn::ExtraTriggerInfo const& extra
+) const {
+  
+  double refTime;
+  std::int64_t refTimestamp = 0;
+  if (extra.isValidTimestamp(extra.beamGateTimestamp)) {
+    refTime = trigger.BeamGateTime();
+    refTimestamp = extra.beamGateTimestamp;
+  }
+  else if (extra.isValidTimestamp(extra.triggerTimestamp)) { // backup
+    refTime = trigger.TriggerTime();
+    refTimestamp = extra.triggerTimestamp;
+  }
+  else { // we assign the reference timestamp `0` to the trigger
+    refTime = trigger.TriggerTime();
+    refTimestamp = 0;
+  }
+  
+  auto timeToTS = [refTime, refTimestamp](double time)
+    { return std::llround((time - refTime) * 1000.0) + refTimestamp; };
+  
+  return
+    { timeToTS(clock_data.BeamGateTime()), timeToTS(clock_data.TriggerTime()) };
+  
 }
 
 void CAFMaker::SBNDShiftCRTReference(StandardRecord &rec, double SBNDFrame) const {
@@ -672,59 +732,6 @@ void CAFMaker::SBNDShiftPMTReference(StandardRecord &rec, double SBNDFrame) cons
   // Note:
   // 1. SRSoftwareTrigger.flash_peaktime data: already RWM-shifted in SoftwareTrigger module
   // 2. correctedOpFlash.OpFlashT0/.OpFlashT0Corrected: already RWM-shifted in LightPropagation module
-}
-
-void CAFMaker::FixPMTReferenceTimes(StandardRecord &rec, double PMT_reference_time) {
-  // Fix the flashes
-  for (SROpFlash &f: rec.opflashes) {
-    f.time += PMT_reference_time;
-    f.timemean += PMT_reference_time;
-    f.firsttime += PMT_reference_time;
-  }
-
-  // Fix the flash matches
-  for (SRSlice &s: rec.slc) {
-    s.fmatch.time += PMT_reference_time;
-
-    s.barycenterFM.flashTime +=PMT_reference_time;
-    s.barycenterFM.flashFirstHit +=PMT_reference_time;
-  }
-
-  // TODO: fix more?
-
-}
-
-void CAFMaker::FixCRTReferenceTimes(StandardRecord &rec, double CRTT0_reference_time, double CRTT1_reference_time) {
-  // Fix the hits
-
-  double crttime_to_shift = fParams.CRTUseTS0() ? CRTT0_reference_time : CRTT1_reference_time;
-
-  // As discussed/described in https://github.com/SBNSoftware/sbncode/pull/251,
-  // we added CRTHit::t0 and CRTHit::t1 in addition to CRTHit::time,
-  // not to break any existing studies that still use "CRTHit::time"
-  for (SRCRTHit &h: rec.crt_hits) {
-    h.t0 += CRTT0_reference_time;
-    h.t1 += CRTT1_reference_time;
-    h.time += crttime_to_shift;
-  }
-
-  // Fix the hit matches
-  for (SRSlice &s: rec.slc) {
-    for (SRPFP &pfp: s.reco.pfp) {
-      pfp.trk.crthit.hit.t0 += CRTT0_reference_time;
-      pfp.trk.crthit.hit.t1 += CRTT1_reference_time;
-      pfp.trk.crthit.hit.time += crttime_to_shift;
-    }
-  }
-  for (SRPFP &pfp: rec.reco.pfp) {
-    pfp.trk.crthit.hit.t0 += CRTT0_reference_time;
-    pfp.trk.crthit.hit.t1 += CRTT1_reference_time;
-    pfp.trk.crthit.hit.time += crttime_to_shift;
-  }
-
-  // TODO: fix more?
-  // Tracks?
-
 }
 
 void CAFMaker::InitCRTMapping() {
@@ -1366,9 +1373,9 @@ art::FindManyP<T> CAFMaker::FindManyPStrict(const U& from,
 
   if (!tag.label().empty() && !ret.isValid() && fParams.StrictMode()) {
     std::cout << "CAFMaker: No Assn from '"
-              << cet::demangle_symbol(typeid(from).name()) << "' to '"
-              << cet::demangle_symbol(typeid(T).name())
-              << "' found under label '" << tag << "'. "
+              << lar::debug::demangle<U>() << "' to '"
+              << lar::debug::demangle<T>()
+              << "' found under label '" << tag.encode() << "'. "
               << "Set 'StrictMode: false' to continue anyway." << std::endl;
     abort();
   }
@@ -1385,9 +1392,9 @@ art::FindManyP<T, D> CAFMaker::FindManyPDStrict(const U& from,
 
   if (!tag.label().empty() && !ret.isValid() && fParams.StrictMode()) {
     std::cout << "CAFMaker: No Assn from '"
-              << cet::demangle_symbol(typeid(from).name()) << "' to '"
-              << cet::demangle_symbol(typeid(T).name())
-              << "' found under label '" << tag << "'. "
+              << lar::debug::demangle<U>() << "' to '"
+              << lar::debug::demangle<T>()
+              << "' found under label '" << tag.encode() << "'. "
               << "Set 'StrictMode: false' to continue anyway." << std::endl;
     abort();
   }
@@ -1404,14 +1411,22 @@ art::FindOneP<T> CAFMaker::FindOnePStrict(const U& from,
 
   if (!tag.label().empty() && !ret.isValid() && fParams.StrictMode()) {
     std::cout << "CAFMaker: No Assn from '"
-              << cet::demangle_symbol(typeid(from).name()) << "' to '"
-              << cet::demangle_symbol(typeid(T).name())
-              << "' found under label '" << tag << "'. "
+              << lar::debug::demangle<U>() << "' to '"
+              << lar::debug::demangle<T>()
+              << "' found under label '" << tag.encode() << "'. "
               << "Set 'StrictMode: false' to continue anyway." << std::endl;
     abort();
   }
 
   return ret;
+}
+
+//......................................................................
+template <class T, class U>
+art::FindOneP<T> CAFMaker::FindOnePStrictSingle(const U& from,
+                                                const art::Event& evt,
+                                                const art::InputTag& tag) const {
+  return FindOnePStrict<T>(std::vector{ from }, evt, tag);
 }
 
 //......................................................................
@@ -1423,9 +1438,9 @@ art::FindOneP<T, D> CAFMaker::FindOnePDStrict(const U& from,
 
   if (!tag.label().empty() && !ret.isValid() && fParams.StrictMode()) {
     std::cout << "CAFMaker: No Assn from '"
-              << cet::demangle_symbol(typeid(from).name()) << "' to '"
-              << cet::demangle_symbol(typeid(T).name())
-              << "' found under label '" << tag << "'. "
+              << lar::debug::demangle<U>() << "' to '"
+              << lar::debug::demangle<T>()
+              << "' found under label '" << tag.encode() << "'. "
               << "Set 'StrictMode: false' to continue anyway." << std::endl;
     abort();
   }
@@ -1439,7 +1454,7 @@ bool CAFMaker::GetAssociatedProduct(const art::FindManyP<T>& fm, int idx,
                                     T& ret) const {
   if (!fm.isValid()) return false;
 
-  const std::vector<art::Ptr<T>> prods = fm.at(idx);
+  const std::vector<art::Ptr<T>>& prods = fm.at(idx);
 
   if (prods.empty()) return false;
 
@@ -1450,31 +1465,39 @@ bool CAFMaker::GetAssociatedProduct(const art::FindManyP<T>& fm, int idx,
 
 //......................................................................
 template <class EvtT, class T>
-void CAFMaker::GetByLabelStrict(const EvtT& evt, const std::string& label,
+void CAFMaker::GetByLabelStrict(const EvtT& evt, const art::InputTag& tag,
                                 art::Handle<T>& handle) const {
-  evt.getByLabel(label, handle);
-  if (!label.empty() && handle.failedToGet() && fParams.StrictMode()) {
-    std::cout << "CAFMaker: No product of type '"
-              << cet::demangle_symbol(typeid(*handle).name())
-              << "' found under label '" << label << "'. "
-              << "Set 'StrictMode: false' to continue anyway." << std::endl;
-    abort();
+  
+  handle = GetHandleStrict<T>(evt, tag);
+}
+
+//......................................................................
+template <class EvtT, class T>
+void CAFMaker::GetByLabelIfExists(const EvtT& evt,
+                                  const art::InputTag& tag,
+                                  art::Handle<T>& handle) const {
+  handle = evt.template getHandle<T>(tag);
+  if (!tag.empty() && handle.failedToGet() && fParams.StrictMode()) {
+    std::cout << "CAFMaker: No product of type '" << lar::debug::demangle<T>()
+              << "' found under label '" << tag.encode() << "'. "
+              << "Continuing without it." << std::endl;
   }
 }
 
 //......................................................................
-template <class T>
-void CAFMaker::GetByLabelIfExists(const art::Event& evt,
-                                  const std::string& label,
-                                  art::Handle<T>& handle) const {
-  evt.getByLabel(label, handle);
-  if (!label.empty() && handle.failedToGet() && fParams.StrictMode()) {
-    std::cout << "CAFMaker: No product of type '"
-              << cet::demangle_symbol(typeid(*handle).name())
-              << "' found under label '" << label << "'. "
-              << "Continuing without it." << std::endl;
-  }
+template <class T, class EvtT>
+art::Handle<T> CAFMaker::GetHandleStrict
+  (const EvtT& evt, const art::InputTag& tag) const
+{
+  art::Handle<T> handle = evt.template getHandle<T>(tag);
+  if (!handle.failedToGet() || !fParams.StrictMode() || tag.empty())
+    return handle;
+  std::cout << "CAFMaker: No product of type '" << lar::debug::demangle<T>()
+            << "' found under label '" << tag.encode() << "'. "
+            << "Set 'StrictMode: false' to continue anyway." << std::endl;
+  abort();
 }
+
 
 //......................................................................
 template <class T>
@@ -1493,6 +1516,7 @@ bool CAFMaker::GetPsetParameter(const fhicl::ParameterSet& pset,
 
 //......................................................................
 void CAFMaker::produce(art::Event& evt) noexcept {
+  mf::LogInfo("CAFMaker") << "CAFMaker::produce called for event: " << evt.id();
 
   bool const firstInFile = (fIndexInFile++ == 0);
 
@@ -1825,59 +1849,123 @@ void CAFMaker::produce(art::Event& evt) noexcept {
   // Fill detector & reco
   //#######################################################
   
+  // this text will land into Doxygen `produce()` documentation
+  /**
+   * ## Time shifts
+   * 
+   * Depending on the configuration, time shifts may be applied to some of the data.
+   * 
+   * The following shifts are supported:
+   *  * shift times from trigger to beam gate (`ShiftTimeFromTriggerToBeamGate` flag),
+   *    which assumes the input is on trigger time (no safe way to verify it).
+   *    Beam gate and trigger time are learnt from `DetectorClocksService`,
+   *    which is the service that gives LArSoft modules the time scale.
+   *    Absolute timestamps are not shifted.
+   *  * additional time shift (`GlobalTimeReferenceOffset`); this is removed
+   *    from all time values, since it's a forward shift of the reference time.
+   *    This shift is always applied; when also enabling the shift from trigger
+   *    to beam gate, it can be thought as an addition to the beam gate time.
+   *    Absolute timestamps are not affected by this offset.
+   *  * CRT-specific time reference offset (`CRTreferenceTimeOffset`); this is
+   *    equivalent to `GlobalTimeReferenceOffset` and applied on top of it but
+   *    only on CRT hits (and related). It also moves the (CRT) reference time,
+   *    so it is effectively subtracted from the existing hit time.
+   *    This offset applies with the same scale on all CRT hit times, including
+   *    absolute timestamps.
+   * 
+   * Currently there is no offset distinguishing between data and simulation:
+   * to apply specific shifts, two different configurations need to be used.
+   * 
+   * @note Some time shifting is _always_ applied to CRT timestamps, even when
+   *       `ShiftTimeFromTriggerToBeamGate` is disabled: in that case, the
+   *       reference time is the trigger timestamp.
+   * 
+   * SBND-specific shifts are applied on top of this reference change.
+   */
+  
+  auto const trig_handle
+    = GetHandleStrict<std::vector<raw::Trigger>>(evt, fParams.TriggerLabel());
+  auto const extratrig_handle
+    = GetHandleStrict<sbn::ExtraTriggerInfo>(evt, fParams.TriggerLabel());
+  bool const isValidTrigger
+    = trig_handle.isValid() && extratrig_handle.isValid() && !trig_handle->empty();
+
+  // subtract these offsets from existing times to move to the new reference time
+  double const triggerToBeamShift = fParams.ShiftTimeFromTriggerToBeamGate()
+    ? (clock_data.BeamGateTime() - clock_data.TriggerTime()): 0.0; // <= 0.0
+  double const refTimeShift
+    = fParams.GlobalTimeReferenceOffset() + triggerToBeamShift;
+  
+  caf::TimeRefShifter const timeShifter{ refTimeShift };
+  
+  // CRTrefTimeShift includes refTimeShift and is used in the same way (subtract)
+  double const CRTrefTimeShift = refTimeShift + fParams.CRTreferenceTimeOffset(); // [us]
+  // shift for the time stamps [ns] never includes the shift to beam gate reference
+  auto const [ beamGateTimestamp, triggerTimestamp ] = isValidTrigger
+    ? getReferenceTimestamps(clock_data, trig_handle->front(), *extratrig_handle)
+    : std::pair<std::int64_t, std::int64_t>{};
+  std::int64_t const refTimestamp = fParams.ShiftTimeFromTriggerToBeamGate()
+    ? beamGateTimestamp: triggerTimestamp;
+  std::int64_t const CRTrefTimeShiftTS = refTimestamp + static_cast<int64_t>(
+    std::llround(1000.0
+      * (fParams.GlobalTimeReferenceOffset() + fParams.CRTreferenceTimeOffset())
+    ));
+  caf::CRTtimeRefShifter const CRTtimeShifter
+    { fParams.CRTUseTS0(), CRTrefTimeShiftTS, CRTrefTimeShift };
+  
+  if (refTimeShift || CRTrefTimeShift) {
+    mf::LogInfo("CAFMaker") << "Shifting time reference by " << refTimeShift << " us"
+      << "\n  beam gate time: " << clock_data.BeamGateTime() << " us"
+      << "\n  trigger time:   " << clock_data.TriggerTime() << " us"
+      << "\n  reference shift: trigger -> beam: " << triggerToBeamShift
+      << "\n  reference shift: global change:   " << fParams.GlobalTimeReferenceOffset()
+      << "\n  CRT reference shift: times:       " << CRTrefTimeShift << " us"
+      << "\n  CRT reference shift: timestamps:  " << CRTrefTimeShiftTS << " ns"
+      ;
+  }
+  
   //Beam gate and Trigger info
-  art::Handle<sbn::ExtraTriggerInfo> extratrig_handle;
-  GetByLabelStrict(evt, fParams.TriggerLabel().encode(), extratrig_handle);
-
-  art::Handle<std::vector<raw::Trigger>> trig_handle;
-  GetByLabelStrict(evt, fParams.TriggerLabel().encode(), trig_handle);
-
-  art::Handle<std::vector<raw::Trigger>> unshifted_trig_handle;
-  if (!isRealData)
-    GetByLabelStrict(evt, fParams.UnshiftedTriggerLabel().encode(), unshifted_trig_handle);
-
-  //Trigger emulation handles
-  art::Handle<std::vector<int>> monpulses_handle;
-  GetByLabelStrict(evt, fParams.MonPulsesTriggerLabel().encode(), monpulses_handle);
-
-  art::Handle<std::vector<int>> monpulse_sizes_handle;
-  GetByLabelStrict(evt, fParams.MonPulseSizesTriggerLabel().encode(), monpulse_sizes_handle);
-
-  art::Handle<int> pairs_handle;
-  GetByLabelStrict(evt, fParams.PairsTriggerLabel().encode(), pairs_handle);
-
-  art::Handle<bool> trigemu_handle;
-  GetByLabelStrict(evt, fParams.EmulatedTriggerLabel().encode(), trigemu_handle);
-
-  // Check trigger handles
-  const bool isValidTrigger = extratrig_handle.isValid() && trig_handle.isValid() && trig_handle->size() == 1;
-  const bool isValidUnshiftedTrigger = unshifted_trig_handle.isValid() && unshifted_trig_handle->size() == 1;
-  const bool isValidEmulationTrigger = monpulses_handle.isValid() && monpulse_sizes_handle.isValid() && pairs_handle.isValid() && trigemu_handle.isValid();
-
-  const double triggerShift = (isValidUnshiftedTrigger && isValidTrigger)?
-    unshifted_trig_handle->at(0).TriggerTime() - trig_handle->at(0).TriggerTime() : 0.;
-
-  // Fill local ExtraTriggerInfo struct
-  sbn::ExtraTriggerInfo extratrig;
-  if (extratrig_handle.isValid()) extratrig = *extratrig_handle;
-
   caf::SRTrigger srtrigger;
   if (isValidTrigger) {
-      FillTrigger(*extratrig_handle, trig_handle->at(0), srtrigger, triggerShift);
-      if (fDet == kICARUS) 
-        FillTriggerICARUS(*extratrig_handle, srtrigger);
-  }
-  // Fill trigger emulation information
-  if (isValidEmulationTrigger) { 
-      FillTriggerEmulation(monpulses_handle, monpulse_sizes_handle, pairs_handle, trigemu_handle, srtrigger);
+    FillTrigger(*extratrig_handle, trig_handle->at(0), srtrigger, timeShifter);
   }
 
-  // If not real data, fill in enough of the SRTrigger to make (e.g.) the CRT
-  // time referencing work. TODO: add more stuff to a "MC"-Trigger?
-  // No longer needed with incorporation of trigger emulation in the MC.
-  // else if(!isRealData) {
-  //   FillTriggerMC(fParams.CRTSimT0Offset(), srtrigger);
-  // }
+  // Fill trigger emulation information
+  auto const monpulses_handle
+    = GetHandleStrict<std::vector<int>>(evt, fParams.MonPulsesTriggerLabel());
+
+  auto const monpulse_sizes_handle
+    = GetHandleStrict<std::vector<int>>(evt, fParams.MonPulseSizesTriggerLabel());
+
+  auto const pairs_handle
+    = GetHandleStrict<int>(evt, fParams.PairsTriggerLabel());
+
+  auto const trigemu_handle
+    = GetHandleStrict<bool>(evt, fParams.EmulatedTriggerLabel());
+
+  const bool isValidEmulationTrigger = monpulses_handle.isValid() && monpulse_sizes_handle.isValid() && pairs_handle.isValid() && trigemu_handle.isValid();
+
+  if (isValidEmulationTrigger) { 
+    FillTriggerEmulation(monpulses_handle, monpulse_sizes_handle, pairs_handle, trigemu_handle, srtrigger);
+  }
+
+  
+  // Fill PTB (Penn Trigger Board) information for SBND real data
+  if (isRealData && fDet == kSBND) {
+    art::InputTag PTB_itag("daq", "ContainerPTB");
+    art::Handle<artdaq::Fragments> ptb_frags_handle;
+    evt.getByLabel(PTB_itag, ptb_frags_handle);
+    if (ptb_frags_handle.isValid()) {
+      mf::LogDebug("CAFMaker") << "Found ContainerPTB, extracting PTB triggers...";
+      std::vector<sbn::pot::PTBInfo_t> ptb_triggers = sbn::pot::extractAllPTBInfo(*ptb_frags_handle);
+      mf::LogDebug("CAFMaker") << "Extracted " << ptb_triggers.size() << " PTB triggers";
+      FillPTBTriggersSBND(ptb_triggers, srtrigger);
+      mf::LogDebug("CAFMaker") << "PTB HLT triggers: " << srtrigger.ptb_hlt_timestamp.size() 
+                                << ", LLT triggers: " << srtrigger.ptb_llt_timestamp.size();
+    } else {
+      mf::LogDebug("CAFMaker") << "ContainerPTB not found for event " << evt.id();
+    }
+  }
 
   // try to find the result of the Flash trigger if it was run
   mf::LogInfo("CAFMaker") << "   New Trigger Time   = " << srtrigger.global_trigger_det_time << " us\n"
@@ -1889,9 +1977,6 @@ void CAFMaker::produce(art::Event& evt) noexcept {
   if (flashtrig_handle.isValid()) {
     pass_flash_trig = *flashtrig_handle;
   }
-
-  int64_t CRT_T0_reference_time = isRealData ?  -srtrigger.beam_gate_time_abs : -fParams.CRTSimT0Offset();
-  double CRT_T1_reference_time = isRealData ? srtrigger.trigger_within_gate : -fParams.CRTSimT0Offset();
 
   // Fill various detector information associated with the event
 
@@ -1933,7 +2018,7 @@ void CAFMaker::produce(art::Event& evt) noexcept {
 
         for (unsigned i = 0; i < crthits.size(); i++) {
           srcrthits.emplace_back();
-          FillCRTHit(crthits[i], fParams.CRTUseTS0(), CRT_T0_reference_time, CRT_T1_reference_time, crtsimchanmap, srcrthits.back());
+          FillCRTHit(crthits[i], CRTtimeShifter, crtsimchanmap, srcrthits.back());
         }
       }
 
@@ -1944,7 +2029,7 @@ void CAFMaker::produce(art::Event& evt) noexcept {
         const std::vector<sbn::crt::CRTTrack> &crttracks = *crttracks_handle;
         for (unsigned i = 0; i < crttracks.size(); i++) {
           srcrttracks.emplace_back();
-          FillCRTTrack(crttracks[i], fParams.CRTUseTS0(), srcrttracks.back());
+          FillCRTTrack(crttracks[i], CRTtimeShifter, srcrttracks.back());
         }
       }
     }
@@ -1952,12 +2037,15 @@ void CAFMaker::produce(art::Event& evt) noexcept {
     {
       art::Handle<std::vector<sbnd::crt::CRTSpacePoint>> crtspacepoints_handle;
       GetByLabelStrict(evt, fParams.CRTSpacePointLabel(), crtspacepoints_handle);
+      art::FindOneP<sbnd::crt::CRTCluster> foCRTCluster =
+        FindOnePStrict<sbnd::crt::CRTCluster>(crtspacepoints_handle, evt, fParams.CRTSpacePointLabel());
 
       if (crtspacepoints_handle.isValid()) {
         const std::vector<sbnd::crt::CRTSpacePoint> &crtspacepoints = *crtspacepoints_handle;
         for (unsigned i = 0; i < crtspacepoints.size(); i++) {
           srcrtspacepoints.emplace_back();
-          FillCRTSpacePoint(crtspacepoints[i], srcrtspacepoints.back());
+          const art::Ptr<sbnd::crt::CRTCluster> crtcluster = foCRTCluster.at(i);
+          FillCRTSpacePoint(crtspacepoints[i], *crtcluster, srcrtspacepoints.back());
         }
       }
 
@@ -2024,7 +2112,7 @@ void CAFMaker::produce(art::Event& evt) noexcept {
     const std::vector<sbn::crt::CRTPMTMatching> &crtpmtmatches = *crtpmtmatch_handle;
     for (unsigned i = 0; i < crtpmtmatches.size(); i++) {
       srcrtpmtmatches.emplace_back();
-      FillCRTPMTMatch(crtpmtmatches[i], srcrtpmtmatches.back());
+      FillCRTPMTMatch(crtpmtmatches[i], srcrtpmtmatches.back(), timeShifter, CRTtimeShifter);
     }
   }
 
@@ -2053,14 +2141,13 @@ void CAFMaker::produce(art::Event& evt) noexcept {
           std::vector<recob::OpHit const*> const& ophits = findManyHits.at(iflash);
 
           srflashes.emplace_back();
-          if(PMTBeamSignal_handle.isValid() && isRealData){
-            const std::vector<sbn::timing::PMTBeamSignal> &pmtbeamsignals = *PMTBeamSignal_handle;
-            FillICARUSOpFlash(flash, ophits, cryostat, pmtbeamsignals, srflashes.back());
-          }
-          else{
-            const std::vector<sbn::timing::PMTBeamSignal> pmtbeamsignals;
-            FillICARUSOpFlash(flash, ophits, cryostat, pmtbeamsignals, srflashes.back());
-          }
+          
+          static const std::vector<sbn::timing::PMTBeamSignal> nopmtbeamsignals;
+          FillICARUSOpFlash(
+            flash, ophits, cryostat,
+            (PMTBeamSignal_handle.isValid() && isRealData)? *PMTBeamSignal_handle: nopmtbeamsignals,
+            srflashes.back(), timeShifter
+          );
           iflash++;
         }
       }
@@ -2082,7 +2169,7 @@ void CAFMaker::produce(art::Event& evt) noexcept {
         for (const recob::OpFlash& flash : opflashes) {
           std::vector<recob::OpHit const*> const& ophits = findManyHits.at(iflash);
           srflashes.emplace_back();
-          FillSBNDOpFlash(flash, ophits, tpc, srflashes.back());
+          FillSBNDOpFlash(flash, ophits, tpc, srflashes.back(), timeShifter);
           iflash++;
         }
       }
@@ -2098,15 +2185,24 @@ void CAFMaker::produce(art::Event& evt) noexcept {
   }
   // collect the TPC slices
   std::vector<art::Ptr<recob::Slice>> slices;
+  std::vector<art::Ptr<recob::Slice>> nuGraphSlices;
   std::vector<std::string> slice_tag_suffixes;
   std::vector<unsigned> slice_tag_indices;
   for (unsigned i_tag = 0; i_tag < pandora_tag_suffixes.size(); i_tag++) {
     const std::string &pandora_tag_suffix = pandora_tag_suffixes[i_tag];
+
     // Get a handle on the slices
     art::Handle<std::vector<recob::Slice>> thisSlices;
     GetByLabelStrict(evt, fParams.PFParticleLabel() + pandora_tag_suffix, thisSlices);
+
     if (thisSlices.isValid()) {
       art::fill_ptr_vector(slices, thisSlices);
+      if (fParams.UsePandoraAfterNuGraph()) {
+        nuGraphSlices = slices;
+      } else {
+        auto const& moreSlices = evt.getProduct<std::vector<art::Ptr<recob::Slice>>>(fParams.NuGraphSlicesLabel().label() + pandora_tag_suffix);
+        nuGraphSlices.insert(nuGraphSlices.end(), moreSlices.begin(), moreSlices.end());
+      }
       for (unsigned i = 0; i < thisSlices->size(); i++) {
         slice_tag_suffixes.push_back(pandora_tag_suffix);
         slice_tag_indices.push_back(i_tag);
@@ -2125,17 +2221,6 @@ void CAFMaker::produce(art::Event& evt) noexcept {
   if(evt.getByLabel(fParams.QELambdaPIDLabel(), qeLambdaPID_handle))
   {
     FillLambdaPID(*qeLambdaPID_handle, srqelambda);
-  }
-
-  // nu graph
-  std::vector< art::Handle<std::vector<unsigned int>> > ng2_slice_hit_map_handle(pandora_tag_suffixes.size());
-  std::vector< art::Handle<std::vector<anab::FeatureVector<1>>> > ng2_filter_handle(pandora_tag_suffixes.size());
-  std::vector< art::Handle<std::vector<anab::FeatureVector<5>>> > ng2_semantic_handle(pandora_tag_suffixes.size());
-  for (unsigned i_tag = 0; i_tag < pandora_tag_suffixes.size(); i_tag++) {
-    const std::string &pandora_tag_suffix = pandora_tag_suffixes[i_tag];
-    GetByLabelIfExists(evt, fParams.NuGraphSliceHitLabel().encode() + pandora_tag_suffix, ng2_slice_hit_map_handle[i_tag]);
-    GetByLabelIfExists(evt, fParams.NuGraphFilterLabel().label() + pandora_tag_suffix + ":" + fParams.NuGraphFilterLabel().instance(), ng2_filter_handle[i_tag]);
-    GetByLabelIfExists(evt, fParams.NuGraphSemanticLabel().label() + pandora_tag_suffix + ":" + fParams.NuGraphSemanticLabel().instance(), ng2_semantic_handle[i_tag]);
   }
 
   // The Standard Record
@@ -2193,19 +2278,7 @@ void CAFMaker::produce(art::Event& evt) noexcept {
         fmatch_assn_map.emplace(std::make_pair(fname_opdet, sfm_assn));
       }
     }
-
-    std::vector<art::Ptr<anab::FeatureVector<1>>> ng2_filter_vec;
-    std::vector<art::Ptr<anab::FeatureVector<5>>> ng2_semantic_vec;
-    if (ng2_filter_handle[producer].isValid()) {
-      art::fill_ptr_vector(ng2_filter_vec,ng2_filter_handle[producer]);
-    }
-    if (ng2_semantic_handle[producer].isValid()) {
-      art::fill_ptr_vector(ng2_semantic_vec,ng2_semantic_handle[producer]);
-    }
-    if (ng2_slice_hit_map_handle[producer].isValid()) {
-      FillSliceNuGraph(slcHits,*ng2_slice_hit_map_handle[producer],ng2_filter_vec,ng2_semantic_vec,recslc);
-    }
-
+    
     art::FindManyP<sbn::OpT0Finder> fmOpT0 =
       FindManyPStrict<sbn::OpT0Finder>(sliceList, evt, fParams.OpT0Label() + slice_tag_suff);
     std::vector<art::Ptr<sbn::OpT0Finder>> slcOpT0;
@@ -2272,15 +2345,15 @@ void CAFMaker::produce(art::Event& evt) noexcept {
     // make Ptr's to clusters for cluster -> other object associations
     if (fmPFPClusters.isValid()) {
       for (size_t ipf=0; ipf<fmPFPart.size();++ipf) {
-	std::vector<art::Ptr<recob::Hit>> pfphits;
-	std::vector<art::Ptr<recob::Cluster>> pfclusters = fmPFPClusters.at(ipf);
-	art::FindManyP<recob::Hit> fmCluHits = FindManyPStrict<recob::Hit>(pfclusters, evt, fParams.PFParticleLabel() + slice_tag_suff);
-	for (size_t icl=0; icl<fmCluHits.size();icl++) {
-	  for (auto hit : fmCluHits.at(icl)) {
-	    pfphits.push_back(hit);
-	  }
-	}
-	fmPFPartHits.push_back(pfphits);
+        std::vector<art::Ptr<recob::Hit>> pfphits;
+        std::vector<art::Ptr<recob::Cluster>> const& pfclusters = fmPFPClusters.at(ipf);
+        art::FindManyP<recob::Hit> fmCluHits = FindManyPStrict<recob::Hit>(pfclusters, evt, fParams.PFParticleLabel() + slice_tag_suff);
+        for (size_t icl = 0; icl < pfclusters.size(); ++icl) {
+          for (auto const& hit : fmCluHits.at(icl)) {
+            pfphits.push_back(hit);
+          }
+        }
+        fmPFPartHits.push_back(pfphits);
       }
     }
 
@@ -2424,6 +2497,9 @@ void CAFMaker::produce(art::Event& evt) noexcept {
       FindOnePDStrict<sbnd::crt::CRTSpacePoint, anab::T0>(slcTracks, evt,
                fParams.CRTSpacePointMatchLabel() + slice_tag_suff);
 
+    art::Handle<std::vector<sbnd::crt::CRTSpacePoint>> crtspacepoints_handle;
+    GetByLabelStrict(evt, fParams.CRTSpacePointLabel(), crtspacepoints_handle);
+
     art::FindOneP<sbnd::crt::CRTTrack, anab::T0> foSBNDCRTTrackMatch =
       FindOnePDStrict<sbnd::crt::CRTTrack, anab::T0>(slcTracks, evt,
                fParams.SBNDCRTTrackMatchLabel() + slice_tag_suff);
@@ -2454,8 +2530,8 @@ void CAFMaker::produce(art::Event& evt) noexcept {
     // primary particle and meta-data
     const recob::PFParticle *primary = (iPart == fmPFPart.size()) ? NULL : fmPFPart[iPart].get();
     const larpandoraobj::PFParticleMetadata *primary_meta = (iPart == fmPFPart.size()) ? NULL : fmPFPMeta.at(iPart).at(0).get();
-    // get the flash match
 
+    // get the flash match
     std::map<std::string, const sbn::SimpleFlashMatch*> fmatch_map;
     std::map<std::string, art::FindManyP<sbn::SimpleFlashMatch>>::iterator fmatch_it;
     for(fmatch_it = fmatch_assn_map.begin();fmatch_it != fmatch_assn_map.end();fmatch_it++) {
@@ -2471,31 +2547,91 @@ void CAFMaker::produce(art::Event& evt) noexcept {
         }
       }
     }
+
     // get the primary vertex
     const recob::Vertex *vertex = (iPart == fmPFPart.size() || !fmVertex.at(iPart).size()) ? NULL : fmVertex.at(iPart).at(0).get();
 
     //#######################################################
     // Add slice info.
     //#######################################################
+    if (std::find(nuGraphSlices.begin(), nuGraphSlices.end(), slice) != nuGraphSlices.end()) {
+      std::vector<art::Ptr<anab::FeatureVector<1>>> ng2_filter_vec;
+      std::vector<art::Ptr<anab::FeatureVector<5>>> ng2_semantic_vec;
+      art::FindOneP<anab::FeatureVector<1>> findOneFilter(slcHits, evt, fParams.NuGraphFilterLabel().label() + slice_tag_suff + ":" + fParams.NuGraphFilterLabel().instance());
+      art::FindOneP<anab::FeatureVector<5>> findOneSemantic(slcHits, evt, fParams.NuGraphSemanticLabel().label() + slice_tag_suff + ":" + fParams.NuGraphSemanticLabel().instance());
+
+      // filter
+      if (findOneFilter.isValid()) {
+        ng2_filter_vec.reserve(slcHits.size());
+        for (size_t hitIdx = 0; hitIdx < slcHits.size(); ++hitIdx) {
+          ng2_filter_vec.emplace_back(findOneFilter.at(hitIdx));
+        }
+      }
+
+      // semantic tagging
+      if (findOneSemantic.isValid()) {
+        ng2_semantic_vec.reserve(slcHits.size());
+        for (size_t hitIdx = 0; hitIdx < slcHits.size(); ++hitIdx) {
+          ng2_semantic_vec.emplace_back(findOneSemantic.at(hitIdx));
+        }
+      }
+
+      // vertex projection onto the three wire planes
+      float vtx_wire[3];
+      float vtx_tick[3];
+
+      if (vertex) {
+        auto const& tpcID = geom->FindTPCAtPosition(vertex->position());
+        if (tpcID.isValid) {
+          for (geo::PlaneID const& p : wireReadout.Iterate<geo::PlaneID>()) {
+            auto const& planeID = geo::PlaneID{tpcID, p.Plane};
+            const geo::PlaneGeo& planeGeo = wireReadout.Plane(planeID);
+            vtx_wire[p.Plane] = planeGeo.WireCoordinate(vertex->position()); ///< wire projection
+            vtx_tick[p.Plane] = dprop.ConvertXToTicks(vertex->position().X(), planeID); ///< drift projection
+          }
+        }
+      }
+
+      if (!ng2_filter_vec.empty() || !ng2_semantic_vec.empty()) {
+        FillSliceNuGraph(slcHits, ng2_filter_vec, ng2_semantic_vec, fmPFPartHits, 
+                         vtx_wire, vtx_tick, fParams.NuGraphHIPTagWireDist(), fParams.NuGraphHIPTagTickDist(), 
+                         fParams.NuGraphFilterCut(), recslc);
+      }
+
+      // overwrite the `ng_filt_pass_frac` variable with post-NuGraph2-filtering 
+      if (fParams.UsePandoraAfterNuGraph()) {
+        auto ngFilterVecHandle = evt.getHandle<std::vector<anab::FeatureVector<1>>>
+          (art::InputTag("NGMultiSlice" + slice_tag_suff, "filter"));
+        art::Handle<std::vector<recob::Hit>> ngFilteredHitsHandle;
+        GetByLabelStrict(evt, "ngfilteredhits" + slice_tag_suff, ngFilteredHitsHandle);
+        if (ngFilterVecHandle.isValid() && 
+            ngFilteredHitsHandle.isValid() &&
+            ngFilterVecHandle->size() > 0) {
+          recslc.ng_filt_pass_frac = double(ngFilteredHitsHandle->size()) / double(ngFilterVecHandle->size());
+        }
+      }
+
+    }
+
     FillSliceVars(*slice, primary, producer, recslc);
     FillSliceMetadata(primary_meta, recslc);
-    FillSliceFlashMatch(fmatch_map["fmatch"], recslc.fmatch);
-    FillSliceFlashMatch(fmatch_map["fmatchop"], recslc.fmatchop);
+    FillSliceFlashMatch(fmatch_map["fmatch"], recslc.fmatch, timeShifter);
+    FillSliceFlashMatch(fmatch_map["fmatchop"], recslc.fmatchop, timeShifter);
     auto sr_flash = fmatch_map.find("fmatchara");
     if(sr_flash!=fmatch_map.end()) {
-      FillSliceFlashMatch(fmatch_map["fmatchara"], recslc.fmatchara);
+      FillSliceFlashMatch(fmatch_map["fmatchara"], recslc.fmatchara, timeShifter);
     }
     sr_flash = fmatch_map.find("fmatchopara");
     if(sr_flash != fmatch_map.end()) {
-      FillSliceFlashMatch(fmatch_map["fmatchopara"], recslc.fmatchopara);
+      FillSliceFlashMatch(fmatch_map["fmatchopara"], recslc.fmatchopara, timeShifter);
     }
     FillSliceVertex(vertex, recslc);
     FillSliceCRUMBS(slcCRUMBS, recslc);
-    FillSliceOpT0Finder(slcOpT0, recslc);
+    FillSliceOpT0Finder(slcOpT0, recslc, timeShifter);
     FillSliceBarycenter(slcHits, slcSpacePoints, recslc);
     FillSliceLightCalo(slcLightCalo, recslc);
-    FillTPCPMTBarycenterMatch(barycenterMatch, recslc);
-    FillCorrectedOpFlashTiming(slcCorrectedOpFlash, recslc);
+    FillCorrectedOpFlashTiming(slcCorrectedOpFlash, recslc, timeShifter);
+    FillTPCPMTBarycenterMatch(barycenterMatch, recslc, timeShifter);
     FillCVNScores(cvnResult, recslc);
     
     // select slice
@@ -2619,8 +2755,32 @@ void CAFMaker::produce(art::Event& evt) noexcept {
         FillCNNScores(thisParticle, cnnScores, pfp);
       }
 
-      if (ng2_slice_hit_map_handle[producer].isValid()) {
-	FillPFPNuGraph(*ng2_slice_hit_map_handle[producer], ng2_filter_vec, ng2_semantic_vec, fmPFPartHits.at(iPart), pfp);
+      if (std::find(nuGraphSlices.begin(), nuGraphSlices.end(), slice) != nuGraphSlices.end()) {
+        std::vector<art::Ptr<recob::Hit>>& PFPHits = fmPFPartHits.at(iPart);
+        art::FindOneP<anab::FeatureVector<1>> findOneFilter(PFPHits, evt, fParams.NuGraphFilterLabel().label() + slice_tag_suff + ":" + fParams.NuGraphFilterLabel().instance());
+        art::FindOneP<anab::FeatureVector<5>> findOneSemantic(PFPHits, evt, fParams.NuGraphSemanticLabel().label() + slice_tag_suff + ":" + fParams.NuGraphSemanticLabel().instance());
+        std::vector<art::Ptr<anab::FeatureVector<1>>> ng2_filter_vec;
+        std::vector<art::Ptr<anab::FeatureVector<5>>> ng2_semantic_vec;
+
+        // filter
+        if (findOneFilter.isValid()) {
+          ng2_filter_vec.reserve(PFPHits.size());
+          for (size_t hitIdx = 0; hitIdx < PFPHits.size(); ++hitIdx) {
+            ng2_filter_vec.emplace_back(findOneFilter.at(hitIdx));
+          }
+        }
+
+        // semantic tagging
+        if (findOneSemantic.isValid()) {
+          ng2_semantic_vec.reserve(PFPHits.size());
+          for (size_t hitIdx = 0; hitIdx < PFPHits.size(); ++hitIdx) {
+            ng2_semantic_vec.emplace_back(findOneSemantic.at(hitIdx));
+          }
+        }
+
+        if (ng2_filter_vec.size() > 0 || ng2_semantic_vec.size() > 0) {
+          FillPFPNuGraph(PFPHits, ng2_filter_vec, ng2_semantic_vec, fParams.NuGraphFilterCut(), pfp);
+        }
       }
 
       if (!thisTrack.empty())  { // it has a track!
@@ -2690,19 +2850,23 @@ void CAFMaker::produce(art::Event& evt) noexcept {
             crthittagginginfo = fmCRTHitMatchInfo.at(iPart);
           }          
           
-          FillTrackCRTHit(fmCRTHitMatch.at(iPart), crthitmatch, crthittagginginfo, fParams.CRTUseTS0(), CRT_T0_reference_time, CRT_T1_reference_time, crtsimchanmap, trk);
+          FillTrackCRTHit(fmCRTHitMatch.at(iPart), crthitmatch, crthittagginginfo, CRTtimeShifter, crtsimchanmap, trk);
         }
         // NOTE: SEE TODO AT fmCRTTrackMatch
         if (fmCRTTrackMatch.isValid() && fDet == kICARUS) {
-          FillTrackCRTTrack(fmCRTTrackMatch.at(iPart), trk);
+          FillTrackCRTTrack(fmCRTTrackMatch.at(iPart), trk, CRTtimeShifter);
         }
 
         if(foCRTSpacePointMatch.isValid() && fDet == kSBND)
           {
             const art::Ptr<sbnd::crt::CRTSpacePoint> crtspacepoint = foCRTSpacePointMatch.at(iPart);
 
+            art::FindOneP<sbnd::crt::CRTCluster> foCRTCluster =
+              FindOnePStrictSingle<sbnd::crt::CRTCluster>(crtspacepoint, evt, fParams.CRTSpacePointLabel());
+            const art::Ptr<sbnd::crt::CRTCluster>& crtcluster = foCRTCluster.at(0);
+
             if(crtspacepoint.isNonnull())
-              FillTrackCRTSpacePoint(foCRTSpacePointMatch.data(iPart).ref(), crtspacepoint, trk);
+              FillTrackCRTSpacePoint(foCRTSpacePointMatch.data(iPart).ref(), *crtspacepoint, *crtcluster, trk);
           }
         if(foSBNDCRTTrackMatch.isValid() && fDet == kSBND)
           {
@@ -2804,69 +2968,13 @@ void CAFMaker::produce(art::Event& evt) noexcept {
   rec.crtpmt_matches = srcrtpmtmatches;
   rec.ncrtpmt_matches = srcrtpmtmatches.size();
 
-  // Move the reference time of reconstructed objects from trigger time to beam spill/beam gate opening time.
-  //
-  // We want MC and Data to have the same reference time.
-  // In MC/LArSoft the "reference time" is canonically defined
-  // as the time when the start of the beam spill reaches the detector.
-  //
-  // In data it may be defined differently for different subsystems. In
-  // particular, some sub-systems define the reference time as the time
-  // of the trigger. We want to correct those to the universal reference
-  // time from MC.
-  //
-  // PMT's:
-  //
-  // TW (2024-03-29): In MC, when an event doesn't fire the trigger, the raw::Trigger will be
-  // filled with the default values, which are set to the numerical limits of double.
-  // In this case, we should set the PMT_reference_time to 0.
-
-  // ICARUS: Fix the Reference time
-  const bool hasValidTriggerTime =
-    srtrigger.global_trigger_det_time >
-      (std::numeric_limits<double>::min() + std::numeric_limits<double>::epsilon()) &&
-    srtrigger.global_trigger_det_time <
-      (std::numeric_limits<double>::max() - std::numeric_limits<double>::epsilon());
-
-  double PMT_reference_time = fParams.ReferencePMTFromTriggerToBeam() && hasValidTriggerTime ? triggerShift : 0.;
-
-  mf::LogInfo("CAFMaker") << "Setting PMT reference time to " << PMT_reference_time << " us\n"
-			  << "    Trigger Time   = " << srtrigger.global_trigger_det_time << " us\n"
-			  << "    Beam Gate Time =  " << srtrigger.beam_gate_det_time << " us";
-
-  FixPMTReferenceTimes(rec, PMT_reference_time);
-
-  // SBND MC: recover the dk2nu v01_11_00 SetT(0) vertex-time bug (gen2-tag production)
-  if (!isRealData && (fDet == kSBND)) {
-    CorrectMCTiming(rec);
-  }
-
-  // TODO: TPC?
-  
-  // SBND: Fix the reference time in data exclusively for Gen2 Sample (v10_14_02)
-  // For information, see: https://sbn-docdb.fnal.gov/cgi-bin/sso/RetrieveFile?docid=43090
-  // Otherwise, this code block is legacy for sbncode > v10_20_09
-
-  if (isRealData && (fDet == kSBND) && fSubRunPOT > 0)
+  // Update trigger info (on top of the other shifts from the configuration)
+  if (isRealData && (fDet == kSBND))
   {
-    mf::LogDebug("CAFMaker") << "run " << evt.run() << " subRun " << evt.subRun()
-                             << " fSubRunPOT=" << fSubRunPOT
-                             << " frameApplyAtCaf=" << rec.sbnd_frames.frameApplyAtCaf;
-
-    // Fill trigger info
     FillTriggerSBND(srsbndtiminginfo, srtrigger);
-
-    // Shift timing reference frame
-    if (!std::isnan(rec.sbnd_frames.frameApplyAtCaf) && (rec.sbnd_frames.frameApplyAtCaf != 0.0)){
-      mf::LogInfo("CAFMaker") << "Setting Reference Timing for timing object in SBND \n"
-                              << "    Shift Apply At Caf Level = " << rec.sbnd_frames.frameApplyAtCaf << " ns\n";
-
-      //shift reference frame for CRT objects: crt trk, crt sp, crt sp match, crt trk match, CRUMBS CRT features
-      SBNDShiftCRTReference(rec, rec.sbnd_frames.frameApplyAtCaf);
-
-      //shift reference frame for PMT objects: opflash, opt0/opt0_sec, barycenter flash match, simple flash matches, CRUMBS PDS feature
-      SBNDShiftPMTReference(rec, rec.sbnd_frames.frameApplyAtCaf);
-    }
+  }
+  else if (fDet == kICARUS) {
+    FillTriggerICARUS(*extratrig_handle, srtrigger);
   }
 
   // Get metadata information for header

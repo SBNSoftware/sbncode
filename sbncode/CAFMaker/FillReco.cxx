@@ -12,8 +12,6 @@
 
 namespace caf
 {
-  const float ng_filter_cut = 0.5;
-
   //......................................................................
   bool SelectSlice(const caf::SRSlice &slice, bool cut_clear_cosmic) {
     return (!slice.is_clear_cosmic || !cut_clear_cosmic) // No clear cosmics
@@ -65,16 +63,13 @@ namespace caf
   }
 
   void FillCRTHit(const sbn::crt::CRTHit &hit,
-                  bool use_ts0,
-                  int64_t CRT_T0_reference_time, // ns, signed
-                  double CRT_T1_reference_time, // us
+                  caf::CRTtimeRefShifter const& shifter,
                   const std::map<std::pair<int, int>, sim::AuxDetSimChannel> &crtsimchanmap,
                   caf::SRCRTHit &srhit,
                   bool allowEmpty) {
 
-    srhit.t0 = ( (long long)(hit.ts0()) /*u_int64_t to int64_t*/ + CRT_T0_reference_time )/1000.;
-    srhit.t1 = hit.ts1()/1000.+CRT_T1_reference_time; // ns -> us
-    srhit.time = use_ts0 ? srhit.t0 : srhit.t1;
+    // all times are in us
+    shifter.fillCRTtimes(hit.ts0(), hit.ts1(), &srhit.t0, &srhit.t1, &srhit.time);
 
     srhit.position.x = hit.x_pos;
     srhit.position.y = hit.y_pos;
@@ -136,11 +131,11 @@ namespace caf
   }
 
   void FillCRTTrack(const sbn::crt::CRTTrack &track,
-                  bool use_ts0,
-                  caf::SRCRTTrack &srtrack,
-                  bool allowEmpty) {
+                    caf::CRTtimeRefShifter const& shifter,
+                    caf::SRCRTTrack &srtrack,
+                    bool allowEmpty) {
 
-    srtrack.time = (use_ts0 ? (float)track.ts0_ns : track.ts1_ns) / 1000.;
+    srtrack.time = shifter.shiftTime(shifter.usingTS0()? track.ts0_ns: track.ts1_ns);
 
     srtrack.hita.position.x = track.x1_pos;
     srtrack.hita.position.y = track.y1_pos;
@@ -164,6 +159,7 @@ namespace caf
   }
 
   void FillCRTSpacePoint(const sbnd::crt::CRTSpacePoint &spacepoint,
+                         const sbnd::crt::CRTCluster &cluster,
                          caf::SRCRTSpacePoint &srspacepoint,
                          bool allowEmpty)
   {
@@ -173,6 +169,8 @@ namespace caf
     srspacepoint.time         = spacepoint.Ts0();
     srspacepoint.time_err     = spacepoint.Ts0Err();
     srspacepoint.complete     = spacepoint.Complete();
+    srspacepoint.nhits        = cluster.NHits();
+    srspacepoint.tagger       = cluster.Tagger();
   }
 
   void FillSBNDCRTTrack(const sbnd::crt::CRTTrack &track,
@@ -186,6 +184,9 @@ namespace caf
     srsbndcrttrack.time_err = track.Ts0Err();
     srsbndcrttrack.pe       = track.PE();
     srsbndcrttrack.tof      = track.ToF();
+
+    for(auto const& tagger : track.Taggers())
+      srsbndcrttrack.taggers.push_back(tagger);
   }
 
   void FillSBNDCRTVeto(const sbnd::crt::CRTVeto &veto,
@@ -211,13 +212,22 @@ namespace caf
                         caf::SRSBNDFrameShiftInfo &srsbndframe,
                         bool allowEmpty)
   {
-    srsbndframe.timingType = frame.TimingType();
-    srsbndframe.frameTdcCrtt1 = frame.FrameTdcCrtt1();
-    srsbndframe.frameTdcBes = frame.FrameTdcBes();
-    srsbndframe.frameTdcRwm = frame.FrameTdcRwm();
-    srsbndframe.frameHltCrtt1 = frame.FrameHltCrtt1();
-    srsbndframe.frameHltBeamGate = frame.FrameHltBeamGate();
-    srsbndframe.frameApplyAtCaf = frame.FrameApplyAtCaf();
+    srsbndframe.frameCrtt1         = frame.FrameCrtt1();
+    srsbndframe.timingTypeCrtt1    = frame.TimingTypeCrtt1();
+    srsbndframe.timingChannelCrtt1 = frame.TimingChannelCrtt1();
+
+    srsbndframe.frameBeamGate         = frame.FrameBeamGate();
+    srsbndframe.timingTypeBeamGate    = frame.TimingTypeBeamGate();
+    srsbndframe.timingChannelBeamGate = frame.TimingChannelBeamGate();
+
+    srsbndframe.frameEtrig         = frame.FrameEtrig();
+    srsbndframe.timingTypeEtrig    = frame.TimingTypeEtrig();
+    srsbndframe.timingChannelEtrig = frame.TimingChannelEtrig();
+
+    srsbndframe.frameDefault         = frame.FrameDefault();
+    srsbndframe.timingTypeDefault    = frame.TimingTypeDefault();
+    srsbndframe.timingChannelDefault = frame.TimingChannelDefault();
+
   }
 
   void FillSBNDTimingInfo(const sbnd::timing::TimingInfo &timing,
@@ -236,15 +246,17 @@ namespace caf
 
   void FillCRTPMTMatch(const sbn::crt::CRTPMTMatching &match,
 		       caf::SRCRTPMTMatch &srmatch,
+		       caf::TimeRefShifter<> const& PMTshifter,
+		       caf::CRTtimeRefShifter const& CRTshifter,
 		       bool allowEmpty){
     // allowEmpty does not (yet) matter here                                                           
     (void) allowEmpty;
     //srmatch.setDefault();
     srmatch.flashID = match.flashID;
-    srmatch.flashTime_us = match.flashTime;
+    srmatch.flashTime_us = PMTshifter.shiftedTime(match.flashTime);
     srmatch.flashGateTime = match.flashGateTime;
-    srmatch.firstOpHitPeakTime = match.firstOpHitPeakTime;
-    srmatch.firstOpHitStartTime = match.firstOpHitStartTime;
+    srmatch.firstOpHitPeakTime = PMTshifter.shiftedTime(match.firstOpHitPeakTime);
+    srmatch.firstOpHitStartTime = PMTshifter.shiftedTime(match.firstOpHitStartTime);
     srmatch.flashInGate = match.flashInGate;
     srmatch.flashInBeam = match.flashInBeam;
     srmatch.flashPE = match.flashPE;
@@ -254,8 +266,8 @@ namespace caf
     unsigned int topen = 0, topex = 0, sideen = 0, sideex = 0;
     for(const auto& matchedCRTHit : match.matchedCRTHits){
       caf::SRMatchedCRT matchedCRT;
-      matchedCRT.PMTTimeDiff = matchedCRTHit.PMTTimeDiff; 
-      matchedCRT.time = matchedCRTHit.time;
+      matchedCRT.PMTTimeDiff = matchedCRTHit.PMTTimeDiff;
+      matchedCRT.time = CRTshifter.shiftTime(matchedCRTHit.time * 1000);
       matchedCRT.sys = matchedCRTHit.sys;
       matchedCRT.region = matchedCRTHit.region;
       matchedCRT.position = SRVector3D(matchedCRTHit.position.X(), matchedCRTHit.position.Y(), matchedCRTHit.position.Z());
@@ -278,11 +290,12 @@ namespace caf
                   int cryo, 
                   std::vector<sbn::timing::PMTBeamSignal> RWMTimes,
                   caf::SROpFlash &srflash,
+                  caf::TimeRefShifter<> const& shifter,
                   bool allowEmpty) {
 
     srflash.setDefault();
 
-    srflash.time = flash.Time();
+    srflash.time = shifter.shiftedTime(flash.Time());
     srflash.timewidth = flash.TimeWidth();
 
     double firstTime = std::numeric_limits<double>::max();
@@ -294,8 +307,8 @@ namespace caf
       if (!RWMTimes.empty())
         sbn::timing::SelectFirstOpHitByTime(hit,risemap); 
     }
-    srflash.rwmtime = getFlashBunchTime(risemap, RWMTimes);
-    srflash.firsttime = firstTime;
+    srflash.rwmtime = shifter.shiftedTimeIfNot(getFlashBunchTime(risemap, RWMTimes), std::numeric_limits<double>::max());
+    srflash.firsttime = shifter.shiftedTimeIfNot(firstTime, std::numeric_limits<double>::max());
 
     srflash.cryo = cryo; // 0 in SBND, 0/1 for E/W in ICARUS
 
@@ -330,11 +343,12 @@ namespace caf
     std::vector<recob::OpHit const*> const& hits,
     int tpc, 
     caf::SROpFlash &srflash,
+    caf::TimeRefShifter<> const& shifter,
     bool allowEmpty) {
 
     srflash.setDefault();
 
-    srflash.time = flash.Time();
+    srflash.time = shifter.shiftedTime(flash.Time());
     srflash.timewidth = flash.TimeWidth();
 
     double firstTime = std::numeric_limits<double>::max();
@@ -343,7 +357,7 @@ namespace caf
     if (firstTime > hitTime)
     firstTime = hitTime;
     }
-    srflash.firsttime = firstTime;
+    srflash.firsttime = shifter.shiftedTimeIfNot(firstTime, std::numeric_limits<double>::max());
     srflash.tpc = tpc;
 
     srflash.totalpe = flash.TotalPE();
@@ -363,15 +377,16 @@ namespace caf
 
 
   void FillCorrectedOpFlashTiming(const std::vector<art::Ptr<sbn::CorrectedOpFlashTiming>> &slcCorrectedOpFlash,
-                           caf::SRSlice& slice)
+                           caf::SRSlice& slice,
+                           caf::TimeRefShifter<> const& shifter)
   { 
     slice.correctedOpFlash.setDefault();
     if ( slcCorrectedOpFlash.empty()==false ) {
       const sbn::CorrectedOpFlashTiming &_correctedOpFlash = *slcCorrectedOpFlash[0];
-      slice.correctedOpFlash.OpFlashT0  = _correctedOpFlash.OpFlashT0;
+      slice.correctedOpFlash.OpFlashT0  = shifter.shiftedTime(_correctedOpFlash.OpFlashT0);
       slice.correctedOpFlash.NuToFLight  = _correctedOpFlash.NuToFLight;
       slice.correctedOpFlash.NuToFCharge  = _correctedOpFlash.NuToFCharge;
-      slice.correctedOpFlash.OpFlashT0Corrected  = _correctedOpFlash.OpFlashT0Corrected;
+      slice.correctedOpFlash.OpFlashT0Corrected  = shifter.shiftedTime(_correctedOpFlash.OpFlashT0Corrected);
       slice.correctedOpFlash.ParticlePropagationTime = _correctedOpFlash.ParticlePropagationTime;
       slice.correctedOpFlash.PhotonPropagationTime = _correctedOpFlash.PhotonPropagationTime;
     }
@@ -648,7 +663,7 @@ namespace caf
   }
 
   void FillSliceOpT0Finder(const std::vector<art::Ptr<sbn::OpT0Finder>> &opt0_v,
-                           caf::SRSlice &slice)
+                           caf::SRSlice &slice, caf::TimeRefShifter<> const& shifter)
   {
     if (opt0_v.empty()==false){
       unsigned int nopt0 = opt0_v.size();
@@ -669,7 +684,7 @@ namespace caf
 
       const sbn::OpT0Finder &maxOpT0 = *opt0_v[max_idx];
       slice.opt0.tpc    = maxOpT0.tpc;
-      slice.opt0.time   = maxOpT0.time;
+      slice.opt0.time   = shifter.shiftedTime(maxOpT0.time);
       slice.opt0.score  = maxOpT0.score;
       slice.opt0.measPE = maxOpT0.measPE;
       slice.opt0.hypoPE = maxOpT0.hypoPE;
@@ -687,7 +702,7 @@ namespace caf
         }
         const sbn::OpT0Finder &secOpT0 = *opt0_v[sec_idx];
         slice.opt0_sec.tpc    = secOpT0.tpc;
-        slice.opt0_sec.time   = secOpT0.time;
+        slice.opt0_sec.time   = shifter.shiftedTime(secOpT0.time);
         slice.opt0_sec.score  = secOpT0.score;
         slice.opt0_sec.measPE = secOpT0.measPE;
         slice.opt0_sec.hypoPE = secOpT0.hypoPE;
@@ -750,22 +765,109 @@ namespace caf
   }
 
   void FillSliceNuGraph(const std::vector<art::Ptr<recob::Hit>> &inputHits,
-			const std::vector<unsigned int> &sliceHitsMap,
-			const std::vector<art::Ptr<anab::FeatureVector<1>>> &ngFilterResult,
-			const std::vector<art::Ptr<anab::FeatureVector<5>>> &ngSemanticResult,
-			caf::SRSlice &slice)
+                        const std::vector<art::Ptr<anab::FeatureVector<1>>> &ngFilterResult,
+                        const std::vector<art::Ptr<anab::FeatureVector<5>>> &ngSemanticResult,
+                        const std::vector<std::vector<art::Ptr<recob::Hit>>> &fmPFPartHits,
+                        const float vtx_wire[3], 
+                        const float vtx_tick[3],
+                        const float vtx_wire_dist, 
+                        const float vtx_tick_dist,
+                        const float filter_cut,
+                        caf::SRSlice &slice)
   {
 
-    //need to double check that the slice processed by NuGraph is the same under consideration
-    //std::cout << "sizes=" << inputHits.size() << " " << sliceHitsMap.size() << " " << ngFilterResult.size() << " " << ngSemanticResult.size() << std::endl;
+    // NuGraph2 filter fraction
     unsigned int nHits = inputHits.size();
-    if (nHits==0 || nHits!=sliceHitsMap.size() || inputHits[0].key()!=sliceHitsMap[0]) return;//not the same slice!
-
     unsigned int npass = 0;
-    for ( unsigned int i = 0; i < nHits; i++ ) {
-      if (ngFilterResult.at(i)->at(0)>=ng_filter_cut) npass++;
+
+    assert(ngFilterResult.size() == nHits);
+    for ( auto const& ngFilt: ngFilterResult) {
+      if (!ngFilt) continue;
+      if (ngFilt->at(0) >= filter_cut) npass++;
     }
-    slice.ng_filt_pass_frac = float(npass)/nHits;
+    slice.ng_filt_pass_frac = (nHits > 0) ? float(npass) / nHits : 0.f;
+
+    // look-up between hits and PFPs
+    std::set<art::Ptr<recob::Hit>> pfpHitSet;
+    for (const auto& pfpHits : fmPFPartHits) {
+      for (const auto& hit : pfpHits) {
+        if (hit) pfpHitSet.insert(hit);
+      }
+    }
+
+    // NuGraph2 plane-by-plane slice variables
+    for (unsigned int plane = 0; plane < 3; ++plane) {
+
+      int nMIPHits = 0;             // `MIP` hits in the slice
+      int nHIPHits = 0;             // `HIP` hits in the slice
+      int nShrHits = 0;             // `Shower` hits in the slice
+      int nMhlHits = 0;             // `Michel` hits in the slice
+      int nDifHits = 0;             // `Diffuse` hits in the slice
+      int nVtxHIPHits = 0;          // `HIP` hits in the slice around the vertex
+      int nUnclusteredShrHits = 0;  // `Shower` hits in the slice not belonging to a PFP
+
+      for ( unsigned int i = 0; i < nHits; i++ ) {
+        const recob::Hit& hit = *inputHits.at(i);
+        if (hit.WireID().Plane != plane) continue;
+
+        if (ngSemanticResult.at(i).isNull()) continue;
+
+        auto const& sem = *ngSemanticResult.at(i);
+        std::vector<float> semVec;
+        for (size_t k = 0; k < sem.size(); ++k) semVec.push_back(sem.at(k));
+        auto highestScoreIdx = std::distance(
+          semVec.begin(), 
+          std::max_element(semVec.begin(), semVec.end())
+        );
+
+        // `MIP` hits
+        if (highestScoreIdx == SRNuGraphScore::NuGraphCategory::MIP) {
+          nMIPHits += 1;
+        }
+
+        // `HIP` hits
+        if (highestScoreIdx == SRNuGraphScore::NuGraphCategory::HIP) {
+          nHIPHits += 1;
+
+          // `HIP` hits at vertex
+          float dwire = std::abs(float(hit.WireID().Wire) - vtx_wire[plane]);
+          float dtick = std::abs(hit.PeakTime() - vtx_tick[plane]);    
+          if ((dwire <= vtx_wire_dist) && (dtick <= vtx_tick_dist)) {
+            nVtxHIPHits += 1;
+          }
+        }
+
+        // `Shower` hits
+        if (highestScoreIdx == SRNuGraphScore::NuGraphCategory::Shower) {
+          nShrHits += 1;
+
+          // `Shower` hits not clustered by Pandora
+          art::Ptr<recob::Hit> hitPtr = inputHits.at(i);
+          if (pfpHitSet.find(hitPtr) == pfpHitSet.end()) {
+            nUnclusteredShrHits += 1;
+          }
+        }
+
+        // `Michel` hits
+        if (highestScoreIdx == SRNuGraphScore::NuGraphCategory::Michel) {
+          nMhlHits += 1;
+        }
+
+        // `Diffuse` hits
+        if (highestScoreIdx == SRNuGraphScore::NuGraphCategory::Diffuse) {
+          nDifHits += 1;
+        }
+      }
+
+      auto& hitInfo = slice.ng_plane[plane];
+      hitInfo.mip_hits = nMIPHits;
+      hitInfo.hip_hits = nHIPHits;
+      hitInfo.shr_hits = nShrHits;
+      hitInfo.mhl_hits = nMhlHits;
+      hitInfo.dif_hits = nDifHits;
+      hitInfo.ng_vtx_hip_hits = nVtxHIPHits;
+      hitInfo.unclustered_shr_hits = nUnclusteredShrHits;
+    }
   }
 
   //......................................................................
@@ -774,9 +876,7 @@ namespace caf
   void FillTrackCRTHit(const std::vector<art::Ptr<anab::T0>> &t0match,
                        const std::vector<art::Ptr<sbn::crt::CRTHit>> &hitmatch,
                        const std::vector<art::Ptr<sbn::crt::CRTHitT0TaggingInfo>> &hitmatchinfo,
-                       bool use_ts0,
-                       int64_t CRT_T0_reference_time, // ns, signed
-                       double CRT_T1_reference_time, // us
+                       caf::CRTtimeRefShifter const& shifter,
                        const std::map<std::pair<int, int>, sim::AuxDetSimChannel> &crtsimchanmap,
                        caf::SRTrack &srtrack,
                        bool allowEmpty)
@@ -804,18 +904,19 @@ namespace caf
       srtrack.crthit.hit.plane = t0match[0]->fID;
     }
     if (hitmatch.size()) {
-      FillCRTHit(*hitmatch[0], use_ts0, CRT_T0_reference_time, CRT_T1_reference_time, crtsimchanmap, srtrack.crthit.hit, allowEmpty);
+      FillCRTHit(*hitmatch[0], shifter, crtsimchanmap, srtrack.crthit.hit, allowEmpty);
     }
   }
 
   void FillTrackCRTTrack(const std::vector<art::Ptr<anab::T0>> &t0match,
                        caf::SRTrack &srtrack,
+                       caf::CRTtimeRefShifter const& timeShifter,
                        bool allowEmpty)
   {
     if (t0match.size()) {
       assert(t0match.size() == 1);
       srtrack.crttrack.angle = t0match[0]->fTriggerConfidence;
-      srtrack.crttrack.time = t0match[0]->fTime / 1e3; /* ns -> us */
+      srtrack.crttrack.time = timeShifter.shiftTime(t0match[0]->fTime); // ns -> us
 
       // TODO/FIXME: FILL MORE ONCE WE HAVE THE CRT HIT!!!
 
@@ -823,12 +924,15 @@ namespace caf
   }
 
   void FillTrackCRTSpacePoint(const anab::T0 &t0match,
-                              const art::Ptr<sbnd::crt::CRTSpacePoint> &spacepointmatch,
+                              const sbnd::crt::CRTSpacePoint &spacepointmatch,
+                              const sbnd::crt::CRTCluster &cluster,
                               caf::SRTrack &srtrack,
                               bool allowEmpty)
   {
-    srtrack.crtspacepoint.score = t0match.fTriggerConfidence;
-    FillCRTSpacePoint(*spacepointmatch, srtrack.crtspacepoint.spacepoint);
+    srtrack.crtspacepoint.matched = true;
+    srtrack.crtspacepoint.score   = t0match.fTriggerConfidence;
+
+    FillCRTSpacePoint(spacepointmatch, cluster, srtrack.crtspacepoint.spacepoint);
   }
 
   void FillTrackSBNDCRTTrack(const anab::T0 &t0match,
@@ -836,7 +940,9 @@ namespace caf
                              caf::SRTrack &srtrack,
                              bool allowEmpty)
   {
-    srtrack.crtsbndtrack.score = t0match.fTriggerConfidence;
+    srtrack.crtsbndtrack.matched = true;
+    srtrack.crtsbndtrack.score   = t0match.fTriggerConfidence;
+
     FillSBNDCRTTrack(*trackmatch, srtrack.crtsbndtrack.track);
   }
 
@@ -1241,39 +1347,35 @@ namespace caf
     srpfp.cnnscore.nclusters = cnnscore->nClusters;
   }
 
-  void FillPFPNuGraph(const std::vector<unsigned int> &sliceHitsMap,
+  void FillPFPNuGraph(const std::vector<art::Ptr<recob::Hit>> &pfpHits,
 		      const std::vector<art::Ptr<anab::FeatureVector<1>>> &ngFilterResult,
 		      const std::vector<art::Ptr<anab::FeatureVector<5>>> &ngSemanticResult,
-		      const std::vector<art::Ptr<recob::Hit>> &pfpHits,
+          const float filter_cut,
 		      caf::SRPFP& srpfp,
 		      bool allowEmpty)
   {
-
-    // the nugraph elements are ordered the same as the sliceHitsMap
-    std::vector<size_t> mappedhits;
-    for (auto& hit : pfpHits) {
-      auto it = std::find(sliceHitsMap.begin(), sliceHitsMap.end(), hit.key());
-      if (it != sliceHitsMap.end()) {
-	size_t index = std::distance(sliceHitsMap.begin(), it);
-	mappedhits.push_back(index);
-      }
-    }
-
-    if (mappedhits.size()>0) {
-      std::vector<float> ng2sempfpcounts(5,0);
+    if (pfpHits.size() > 0) {
+      std::vector<float> ng2sempfpcounts(5, 0);
       size_t ng2bkgpfpcount = 0;
-      for (size_t pos : mappedhits) {
-	auto const& bkgscore = ngFilterResult.at(pos);
-	if (bkgscore->at(0)<ng_filter_cut) {
-	  ng2bkgpfpcount++;
-	} else {
-	  auto const& scores = ngSemanticResult.at(pos);
-	  std::vector<float> ng2semscores;
-	  for (size_t i=0;i<scores->size();i++) ng2semscores.push_back(scores->at(i));
-	  size_t sem_label = std::distance(ng2semscores.begin(), std::max_element(ng2semscores.begin(), ng2semscores.end()));//arg_max(ng2semscores);
-	  ng2sempfpcounts[sem_label]++;
-	}
+
+      for (size_t pos = 0; pos < pfpHits.size(); pos++) {
+
+        if (ngFilterResult.at(pos).isNull()) continue;
+
+        auto const& bkgscore = ngFilterResult.at(pos);
+        if (bkgscore->at(0) < filter_cut) {
+          ng2bkgpfpcount++;
+        } else {
+          if (ngSemanticResult.at(pos).isNull()) continue;
+          auto const& scores = ngSemanticResult.at(pos);
+          std::vector<float> ng2semscores;
+          for (size_t i = 0; i < scores->size(); i++) 
+            ng2semscores.push_back(scores->at(i));
+          size_t sem_label = std::distance(ng2semscores.begin(), std::max_element(ng2semscores.begin(), ng2semscores.end()));//arg_max(ng2semscores);
+          ng2sempfpcounts[sem_label]++;
+        }
       }
+
       srpfp.ngscore.sem_cat = SRNuGraphScore::NuGraphCategory(std::distance(ng2sempfpcounts.begin(), std::max_element(ng2sempfpcounts.begin(), ng2sempfpcounts.end())));//arg_max(ng2sempfpcounts);
       size_t nonBkgHits = (pfpHits.size() > ng2bkgpfpcount ? pfpHits.size()-ng2bkgpfpcount : 0);
       srpfp.ngscore.mip_frac = (nonBkgHits>0 ? float(ng2sempfpcounts[0])/nonBkgHits : -1.);
@@ -1291,7 +1393,6 @@ namespace caf
       srpfp.ngscore.dif_frac = -1.;
       srpfp.ngscore.bkg_frac = -1.;
     }
-
   }
 
   void FillHitVars(const recob::Hit& hit,
@@ -1321,20 +1422,25 @@ namespace caf
   }
 
   void FillTPCPMTBarycenterMatch(const sbn::TPCPMTBarycenterMatch *matchInfo,
-                           caf::SRSlice& slice)
+                           caf::SRSlice& slice,
+                           caf::TimeRefShifter<> const& shifter)
   { 
     slice.barycenterFM.setDefault();
 
     if ( matchInfo != nullptr ) {
+      bool const matched = (matchInfo->radius >= 0.0);
       slice.barycenterFM.chargeTotal  = matchInfo->chargeTotal;
       slice.barycenterFM.chargeCenterXLocal  = matchInfo->chargeCenterXLocal;
       slice.barycenterFM.chargeCenter  = SRVector3D (matchInfo->chargeCenter.x(), matchInfo->chargeCenter.y(), matchInfo->chargeCenter.z());
       slice.barycenterFM.chargeWidth  = SRVector3D (matchInfo->chargeWidth.x(), matchInfo->chargeWidth.y(), matchInfo->chargeWidth.z());
-      slice.barycenterFM.flashFirstHit  = matchInfo->flashFirstHit;
-      slice.barycenterFM.flashTime  = matchInfo->flashTime;
+      slice.barycenterFM.flashFirstHit
+        = shifter.shiftedTimeIf(matchInfo->flashFirstHit, matched);
+      slice.barycenterFM.flashTime
+        = shifter.shiftedTimeIf(matchInfo->flashTime, matched);
       slice.barycenterFM.flashPEs  = matchInfo->flashPEs;
       slice.barycenterFM.flashCenter  = SRVector3D (matchInfo->flashCenter.x(), matchInfo->flashCenter.y(), matchInfo->flashCenter.z());
       slice.barycenterFM.flashWidth  = SRVector3D (matchInfo->flashWidth.x(), matchInfo->flashWidth.y(), matchInfo->flashWidth.z());
+      slice.barycenterFM.flashClassification = matchInfo->flashClassification;
       slice.barycenterFM.deltaT  = matchInfo->deltaT;
       slice.barycenterFM.deltaY  = matchInfo->deltaY;
       slice.barycenterFM.deltaZ  = matchInfo->deltaZ;

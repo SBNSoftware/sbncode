@@ -41,6 +41,7 @@
 #include "sbnobj/Common/CRT/CRTHit.hh"
 #include "sbnobj/Common/CRT/CRTTrack.hh"
 #include "sbnobj/SBND/CRT/CRTSpacePoint.hh"
+#include "sbnobj/SBND/CRT/CRTCluster.hh"
 #include "sbnobj/SBND/CRT/CRTTrack.hh"
 #include "sbnobj/SBND/CRT/CRTVeto.hh"
 #include "sbnobj/Common/CRT/CRTPMTMatching.hh"
@@ -54,6 +55,8 @@
 
 #include "sbnanaobj/StandardRecord/SRSlice.h"
 #include "sbnanaobj/StandardRecord/StandardRecord.h"
+
+#include "sbncode/CAFMaker/TimeRefShifters.h"
 
 
 namespace caf
@@ -108,7 +111,10 @@ namespace caf
                        bool allowEmpty = false);
 
   void FillSliceOpT0Finder(const std::vector<art::Ptr<sbn::OpT0Finder>> &opt0_v,
-                           caf::SRSlice &slice);
+                           caf::SRSlice &slice, caf::TimeRefShifter<> const& shifter);
+
+  void FillSliceLightCalo(const sbn::LightCalo *lightcalo,
+                          caf::SRSlice& slice);
 
   void FillSliceLightCalo(const sbn::LightCalo *lightcalo,
                           caf::SRSlice& slice);
@@ -120,18 +126,28 @@ namespace caf
   /**
    * @brief Fills the results from NuGraph at slice level
    * @param inputHits (pointers to) the hits associated to the slice
-   * @param sliceHitsMap maps position of hits in collection input to NuGraph (slice only) to the one input to Pandora (all gaus hits)
    * @param ngFilterResult NuGraph filter result, for each hit
-   * @param ngSemanticResult NuGraph semnatic result, for each hit (MIP track, HIP, shower, Michel electron, diffuse activity)
+   * @param ngSemanticResult NuGraph semantic result, for each hit (MIP track, HIP, shower, Michel electron, diffuse activity)
+   * @param fmPFPartHits vector of pointers-to-hits lists, for each PFP
+   * @param vtx_wire vertex coordinates projected onto wires, per plane
+   * @param vtx_tick vertex coordinates projected onto ticks, per plane
+   * @param vtx_wire_dist TPC wire distance from the vertex used to count NuGraph2–tagged HIP hits
+   * @param vtx_tick_dist TPC tick distance from the vertex used to count NuGraph2–tagged HIP hits
+   * @param filter_cut cut on the NuGraph2 filter score to define hit as signal or noise
    * @param[out] slice the destination slice object
    *
    * Hits with filter value (`ngFilterResult`) lower than `ng_filter_cut` are counted as background.
    */
   void FillSliceNuGraph(const std::vector<art::Ptr<recob::Hit>> &inputHits,
-			const std::vector<unsigned int> &sliceHitsMap,
-			const std::vector<art::Ptr<anab::FeatureVector<1>>> &ngFilterResult,
-			const std::vector<art::Ptr<anab::FeatureVector<5>>> &ngSemanticResult,
-			caf::SRSlice &slice);
+                        const std::vector<art::Ptr<anab::FeatureVector<1>>> &ngFilterResult,
+                        const std::vector<art::Ptr<anab::FeatureVector<5>>> &ngSemanticResult,
+                        const std::vector<std::vector<art::Ptr<recob::Hit>>> &fmPFPartHits,
+                        const float vtx_wire[3], 
+                        const float vtx_tick[3],
+                        const float vtx_wire_dist, 
+                        const float vtx_tick_dist,
+                        const float filter_cut,
+                        caf::SRSlice &slice);
 
   bool SelectSlice(const caf::SRSlice &slice, bool cut_clear_cosmic);
 
@@ -181,34 +197,35 @@ namespace caf
    * @param sliceHitsMap maps position of hits in collection input to NuGraph (slice only) to the one input to Pandora (all gaus hits)
    * @param ngFilterResult NuGraph filter result, for each hit
    * @param ngSemanticResult NuGraph semnatic result, for each hit (MIP track, HIP, shower, Michel electron, diffuse activity)
+   * @param filter_cut cut on the NuGraph2 filter score to define hit as signal or noise
    * @param pfpHits Vector of hits associated to the PFParticle
    * @param[out] srpfp the destination PFParticle object
    *
    * Hits with filter value (`ngFilterResult`) lower than `ng_filter_cut` are counted as background.
    */
-  void FillPFPNuGraph(const std::vector<unsigned int> &sliceHitsMap,
-		      const std::vector<art::Ptr<anab::FeatureVector<1>>> &ngFilterResult,
-		      const std::vector<art::Ptr<anab::FeatureVector<5>>> &ngSemanticResult,
-		      const std::vector<art::Ptr<recob::Hit>> &pfpHits,
-		      caf::SRPFP& srpfp,
-		      bool allowEmpty= false);
+  void FillPFPNuGraph(const std::vector<art::Ptr<recob::Hit>> &pfpHits,
+                      const std::vector<art::Ptr<anab::FeatureVector<1>>> &ngFilterResult,
+                      const std::vector<art::Ptr<anab::FeatureVector<5>>> &ngSemanticResult,
+                      const float filter_cut,
+                      caf::SRPFP& srpfp,
+                      bool allowEmpty = false);
 
   void FillTrackCRTHit(const std::vector<art::Ptr<anab::T0>> &t0match,
                        const std::vector<art::Ptr<sbn::crt::CRTHit>> &hitmatch,
                        const std::vector<art::Ptr<sbn::crt::CRTHitT0TaggingInfo>> &hitmatchinfo,
-                       bool use_ts0,
-                       int64_t CRT_T0_reference_time, // ns, signed
-                       double CRT_T1_reference_time, // us
+                       caf::CRTtimeRefShifter const& shifter,
                        const std::map<std::pair<int, int>, sim::AuxDetSimChannel> &crtsimchanmap,
                        caf::SRTrack &srtrack,
                        bool allowEmpty = false);
 
   void FillTrackCRTTrack(const std::vector<art::Ptr<anab::T0>> &t0match,
                        caf::SRTrack &srtrack,
+                       caf::CRTtimeRefShifter const& timeShifter,
                        bool allowEmpty = false);
 
   void FillTrackCRTSpacePoint(const anab::T0 &t0match,
-                              const art::Ptr<sbnd::crt::CRTSpacePoint> &spacepointmatch,
+                              const sbnd::crt::CRTSpacePoint &spacepointmatch,
+                              const sbnd::crt::CRTCluster &cluster,
                               caf::SRTrack &srtrack,
                               bool allowEmpty = false);
 
@@ -268,18 +285,17 @@ namespace caf
                            unsigned truth_ind);
 
   void FillCRTHit(const sbn::crt::CRTHit &hit,
-                  bool use_ts0,
-                  int64_t CRT_T0_reference_time, // ns, signed
-                  double CRT_T1_reference_time, // us
+                  caf::CRTtimeRefShifter const& shifter,
                   const std::map<std::pair<int, int>, sim::AuxDetSimChannel> &crtsimchanmap,
                   caf::SRCRTHit &srhit,
                   bool allowEmpty = false);
   void FillCRTTrack(const sbn::crt::CRTTrack &track,
-                  bool use_ts0,
+                  caf::CRTtimeRefShifter const& shifter,
                   caf::SRCRTTrack &srtrack,
                   bool allowEmpty = false);
 
   void FillCRTSpacePoint(const sbnd::crt::CRTSpacePoint &spacepoint,
+                         const sbnd::crt::CRTCluster &cluster,
                          caf::SRCRTSpacePoint &srspacepoint,
                          bool allowEmpty = false);
 
@@ -297,23 +313,29 @@ namespace caf
                   int cryo,
                   std::vector<sbn::timing::PMTBeamSignal> RWMTimes,
                   caf::SROpFlash &srflash,
+                  caf::TimeRefShifter<> const& shifter = {},
                   bool allowEmpty = false);
 
   void FillSBNDOpFlash(const recob::OpFlash &flash,
                   std::vector<recob::OpHit const*> const& hits,
                   int tpc,
                   caf::SROpFlash &srflash,
+                  caf::TimeRefShifter<> const& shifter = {},
                   bool allowEmpty = false);
                   
   void FillCRTPMTMatch(const sbn::crt::CRTPMTMatching &match,
 		       caf::SRCRTPMTMatch &srmatch,
+		       caf::TimeRefShifter<> const& PMTshifter,
+		       caf::CRTtimeRefShifter const& CRTshifter,
 		       bool allowEmpty = false);
 
   void FillTPCPMTBarycenterMatch(const sbn::TPCPMTBarycenterMatch *matchInfo,
-                           caf::SRSlice& slice);
+                           caf::SRSlice& slice,
+                           caf::TimeRefShifter<> const& shifter);
 
   void FillCorrectedOpFlashTiming(const std::vector<art::Ptr<sbn::CorrectedOpFlashTiming>> &slcCorrectedOpFlash,
-                           caf::SRSlice& slice);
+                           caf::SRSlice& slice,
+                           caf::TimeRefShifter<> const& shifter);
 
   void FillCVNScores(const lcvn::Result *cvnResult,
                      caf::SRSlice& slice);

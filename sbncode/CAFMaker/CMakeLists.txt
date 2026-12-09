@@ -54,10 +54,11 @@ art_make_library( LIBRARY_NAME sbncode_CAFMaker
                   ${GENIE_LIB_LIST}
                   nugen::EventGeneratorBase_GENIE
                   sbndaq_artdaq_core::sbndaq-artdaq-core_Obj_SBND
+                  sbncode::sbn_POTTools
                   )
 
 cet_build_plugin ( CAFMaker art::module
-               LIBRARIES
+               LIBRARIES PRIVATE
                sbncode_CAFMaker
                sbnanaobj::StandardRecord
                larcorealg::Geometry
