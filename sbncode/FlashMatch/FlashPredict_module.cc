@@ -84,10 +84,9 @@ FlashPredict::FlashPredict(fhicl::ParameterSet const& p)
   , fTermThreshold(p.get<double>("ThresholdTerm", 30.))
 {
   // Seed fFlashXRand with NuRandomService. Also seeded before every event with a per-event policy
-  fFlashXRand = std::make_unique<TRandom3>();
   art::ServiceHandle<rndm::NuRandomService>()->registerEngine(
-    [rand = fFlashXRand.get()](rndm::NuRandomService::EngineId const&, rndm::NuRandomService::seed_t seed)
-      { rand->SetSeed(seed); },
+    [this](rndm::NuRandomService::EngineId const&, rndm::NuRandomService::seed_t seed)
+      { fFlashXRand.SetSeed(seed); },
     "FlashX", p, "FlashXSeed");
   produces< std::vector<sbn::SimpleFlashMatch> >();
   produces< art::Assns <recob::PFParticle, sbn::SimpleFlashMatch> >();
@@ -1314,7 +1313,7 @@ std::tuple<double, double> FlashPredict::xEstimateAndRMS(
     auto metric_px = std::make_unique<TH1D>(
       *(metric_h2->ProjectionX("metric_px", low_bin, high_bin)));
     if(metric_px->GetEntries() > kMinEntriesInProjection){
-      double metric_hypoX = metric_px->GetRandom(fFlashXRand.get());
+      double metric_hypoX = metric_px->GetRandom(&fFlashXRand);
       // metric_hypoX = metric_px->GetMean(); // TODO: which one is more justified?
       double metric_rmsX = metric_px->GetRMS();
       if(metric_rmsX < fXBinWidth/2.){//something went wrong // TODO: better test to see if things are OK

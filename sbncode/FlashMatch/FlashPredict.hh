@@ -380,8 +380,9 @@ private:
                     const double term,
                     Stream&& out) const;
 
-  // Random source for the flash x hypothesis (xEstimateAndRMS), seeded by NuRandomService
-  std::unique_ptr<TRandom3> fFlashXRand;
+  // Random source for the flash x hypothesis (xEstimateAndRMS), seeded by NuRandomService.
+  // the mutable is needed because xEstimateAndRMS is const but drawing changes the state of TRandom3
+  mutable TRandom3 fFlashXRand;
 
   const bool fIsSimple;
   const std::string fFlashType;
