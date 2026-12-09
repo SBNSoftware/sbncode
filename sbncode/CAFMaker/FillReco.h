@@ -116,6 +116,9 @@ namespace caf
   void FillSliceLightCalo(const sbn::LightCalo *lightcalo,
                           caf::SRSlice& slice);
 
+  void FillSliceLightCalo(const sbn::LightCalo *lightcalo,
+                          caf::SRSlice& slice);
+
   void FillSliceBarycenter(const std::vector<art::Ptr<recob::Hit>> &inputHits,
                            const std::vector<art::Ptr<recob::SpacePoint>> &inputPoints,
                            caf::SRSlice &slice);
