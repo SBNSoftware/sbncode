@@ -32,7 +32,6 @@ set( MODULE_LIBRARIES
   nusimdata::SimulationBase
   larsim::MCCheater_ParticleInventoryService_service
   nurandom::RandomUtils_NuRandomService_service
-  CLHEP::Random
   ROOT::MathCore
   ROOT::Geom
   ROOT::XMLIO

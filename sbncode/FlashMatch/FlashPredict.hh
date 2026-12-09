@@ -42,8 +42,6 @@
 
 #include "TTree.h"
 #include "TRandom3.h"
-#include "CLHEP/Random/RandomEngine.h"
-#include <memory>
 #include "TF1.h"
 #include "TFile.h"
 #include "TKey.h"
@@ -382,8 +380,7 @@ private:
                     const double term,
                     Stream&& out) const;
 
-  // Random source for the flash x hypothesis (xEstimateAndRMS)
-  CLHEP::HepRandomEngine* fFlashXEngine{nullptr};
+  // Random source for the flash x hypothesis (xEstimateAndRMS), seeded by NuRandomService
   std::unique_ptr<TRandom3> fFlashXRand;
 
   const bool fIsSimple;

@@ -83,9 +83,12 @@ FlashPredict::FlashPredict(fhicl::ParameterSet const& p)
   , fOpDetNormalizer((fSBND) ? 4 : 1)
   , fTermThreshold(p.get<double>("ThresholdTerm", 30.))
 {
-  fFlashXEngine = &art::ServiceHandle<rndm::NuRandomService>()->registerAndSeedEngine(
-    createEngine(0, "HepJamesRandom", "FlashX"), "HepJamesRandom", "FlashX", p, "FlashXSeed").get();
-  fFlashXRand = std::make_unique<TRandom3>(1);
+  // Seed fFlashXRand with NuRandomService. Also seeded before every event with a per-event policy
+  fFlashXRand = std::make_unique<TRandom3>();
+  art::ServiceHandle<rndm::NuRandomService>()->registerEngine(
+    [rand = fFlashXRand.get()](rndm::NuRandomService::EngineId const&, rndm::NuRandomService::seed_t seed)
+      { rand->SetSeed(seed); },
+    "FlashX", p, "FlashXSeed");
   produces< std::vector<sbn::SimpleFlashMatch> >();
   produces< art::Assns <recob::PFParticle, sbn::SimpleFlashMatch> >();
 
@@ -164,9 +167,6 @@ FlashPredict::FlashPredict(fhicl::ParameterSet const& p)
 
 void FlashPredict::produce(art::Event& evt)
 {
-  // Reseed the flash-x sampling from the event engine
-  const unsigned int flashx_seed = static_cast<unsigned int>(*fFlashXEngine);
-  fFlashXRand->SetSeed(flashx_seed ? flashx_seed : 1);
   // sFM is an alias for sbn::SimpleFlashMatch
   std::unique_ptr< std::vector<sFM> >
     sFM_v(new std::vector<sFM>);
