@@ -11,11 +11,11 @@ void caf::FillFRANSLambda( const qelambda::QELambdaReco LAr_QELambdaRecoProducts
   CAF_QELambdaReco.FransContainedPhi          = LAr_QELambdaRecoProducts.FransContainedPhi;
   CAF_QELambdaReco.FransPzsign                = LAr_QELambdaRecoProducts.FransPzsign;
 
-  CAF_QELambdaReco.FransScore                 = LAr_QELambdaRecoProducts.FransScore;
   CAF_QELambdaReco.FransIota                  = LAr_QELambdaRecoProducts.FransIota;
   CAF_QELambdaReco.FransDelta                 = LAr_QELambdaRecoProducts.FransDelta;
   CAF_QELambdaReco.FransEta                   = LAr_QELambdaRecoProducts.FransEta;
   CAF_QELambdaReco.FransFitScore              = LAr_QELambdaRecoProducts.FransFitScore;
+  CAF_QELambdaReco.FransScore                 = LAr_QELambdaRecoProducts.FransScore;
 
   CAF_QELambdaReco.FransTrack1ID = LAr_QELambdaRecoProducts.FransTrack1ID;
   CAF_QELambdaReco.FransTrack2ID = LAr_QELambdaRecoProducts.FransTrack2ID;
@@ -33,7 +33,6 @@ void caf::FillFRANSLambda( const qelambda::QELambdaReco LAr_QELambdaRecoProducts
   CAF_QELambdaReco.MichelAngleQ80     = LAr_QELambdaRecoProducts.MichelAngleQ80;
   CAF_QELambdaReco.MichelDropRadius   = LAr_QELambdaRecoProducts.MichelDropRadius;
   CAF_QELambdaReco.MichelNBlips       = LAr_QELambdaRecoProducts.MichelNBlips;
-  CAF_QELambdaReco.MichelScore        = LAr_QELambdaRecoProducts.MichelScore;
 
 }
 
