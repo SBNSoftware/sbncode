@@ -14,8 +14,8 @@
 namespace caf
 {
 
-  void FillFRANSLambda( const qelambda::QELambdaReco LAr_LambdaRecoProducts, caf::SRQELambda& CAF_LambdaRecoProducts);
-  void FillLambdaPID( const qelambda::QELambdaPID LAr_LambdaRecoProducts, caf::SRQELambda& CAF_LambdaRecoProducts);
+  void FillFRANSLambda( const qelambda::QELambdaReco& LAr_LambdaRecoProducts, caf::SRQELambda& CAF_LambdaRecoProducts);
+  void FillLambdaPID( const qelambda::QELambdaPID& LAr_LambdaRecoProducts, caf::SRQELambda& CAF_LambdaRecoProducts);
 
 
 }
