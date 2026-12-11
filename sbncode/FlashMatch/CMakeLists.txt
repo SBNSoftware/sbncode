@@ -31,6 +31,8 @@ set( MODULE_LIBRARIES
   sbnobj::Common_Reco
   nusimdata::SimulationBase
   larsim::MCCheater_ParticleInventoryService_service
+  nurandom::RandomUtils_NuRandomService_service
+  ROOT::MathCore
   ROOT::Geom
   ROOT::XMLIO
   ROOT::Gdml
