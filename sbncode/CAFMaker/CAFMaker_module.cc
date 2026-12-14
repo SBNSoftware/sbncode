@@ -1588,11 +1588,13 @@ void CAFMaker::produce(art::Event& evt) noexcept {
 
   // get all SimEnergyDeposit
   art::Handle<std::vector<sim::SimEnergyDeposit>> seds;
-  GetByLabelIfExists(evt, fParams.SEDLabel().encode(), seds);
+  if (fDet == kSBND) {
+    GetByLabelIfExists(evt, fParams.SEDLabel().encode(), seds);
+  }
 
   // map between trackID and SEDs
   caf::SedMap sedByTrackID;
-  if (seds.isValid()) {
+  if (fDet == kSBND && seds.isValid()) {
     sedByTrackID.reserve(seds->size());
     for (auto const& sed : *seds) {
       sedByTrackID[sed.TrackID()].push_back(&sed);

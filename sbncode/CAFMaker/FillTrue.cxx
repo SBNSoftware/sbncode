@@ -208,9 +208,13 @@ namespace caf {
           truep.h_nelec += ide.numElectrons;
         }
 
-	truep.h_e_sed = 0.;
-	truep.h_nelec_sed = 0.;
+	truep.h_e_sed = -999.;
+	truep.h_nelec_sed = -999.;
 	if(!sedByTrackID.empty() && iplane == 2){
+	  // -- sedByTrackID is not empty only for SBND by CAFMaker_module.cc
+	  // -- below works only for SBND collection plane (iplane == 2) that each wire channel has a unique z-position
+	  truep.h_e_sed = 0.;
+	  truep.h_nelec_sed = 0.;
 	  // -- since SED is not empty, let play with it to fill h_e_sed and h_nelec_sed for the collection plane
 	  geo::PlaneID planeid(srtrack.producer, p.tpc, iplane);
           geo::PlaneGeo const& plane = wireReadout.Plane(planeid);
@@ -262,18 +266,11 @@ namespace caf {
 		  float this_NumElectrons_frac = this_frac_ovl * sed->NumElectrons();
 		  truep.h_e_sed += this_Energy_frac;
 		  truep.h_nelec_sed += this_NumElectrons_frac;
-		  /*
-		  std::cout << Form("trackID = %d, pdg = %d, (p.x, p.y, p.z, p.t) = (%f, %f, %f, %f), sed start (x,y,z,t) = (%f, %f, %f), sed end (x,y,z,t) = (%f, %f, %f)",
-				    trackID, sed->PdgCode(), p.x, p.y, p.z, p.t, sed_Start.X(), sed_Start.Y(), sed_Start.Z(), sed_End.X(), sed_End.Y(), sed_End.Z()) << std::endl;
-		  */
 		}
 	      }
 	    }
 	  }
 	}
-	//if(iplane == 2) std::cout << "truep.h_nelec: " << truep.h_nelec << ", truep.h_e: " << truep.h_e << ", truep.h_e_sed: " << truep.h_e_sed << ", truep.h_nelec_sed: " << truep.h_nelec_sed << std::endl;
-
-	// Particle based truth matching
 
         if (!chan_2_ides.count(p.channel)) { 
           p.truth = truep;
@@ -390,7 +387,6 @@ namespace caf {
         }
         else truep.pitch = -1;
 
-	//if(iplane == 2) std::cout << "truep.h_nelec: " << truep.h_nelec << ", truep.h_e: " << truep.h_e << ", truep.h_e_sed: " << truep.h_e_sed << ", truep.h_nelec_sed: " << truep.h_nelec_sed << std::endl;
         p.truth = truep;
 
       }
