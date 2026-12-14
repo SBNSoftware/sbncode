@@ -229,7 +229,7 @@ namespace caf {
 	    auto const & wire_center = wire.GetCenter();
 	    double wire_z1 = wire_center.Z() - pitch/2.;
 	    double wire_z2 = wire_center.Z() + pitch/2.;
-	    //std::cout << "p.z: " << p.z << ", wire_z1: " << wire_z1 << ", wire_z2: " << wire_z2 << std::endl;
+
 	    // -- collect unique TrackIDE.trackID values
 	    std::unordered_set<int> uniqueTrackIDs;
 	    uniqueTrackIDs.reserve(h_ides.size());
