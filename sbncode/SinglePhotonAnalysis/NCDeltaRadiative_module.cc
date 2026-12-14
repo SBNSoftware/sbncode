@@ -161,7 +161,7 @@ bool NCDeltaRadiative::filter(art::Event & e) {
       simb::MCParticle const & mcp = mct.GetParticle(i);
       if(mcp.TrackId() != i) {
   std::cout << "ERROR: " << __LINE__ << " " << __PRETTY_FUNCTION__ << "\nTrackId does not match index\n";
-  exit(1);
+  return false;
       }
       if(!(mcp.StatusCode() == 1 && mcp.PdgCode() == 22)) continue;
       exiting_photon_parents.push_back(mcp.Mother());
@@ -170,13 +170,10 @@ bool NCDeltaRadiative::filter(art::Event & e) {
     std::vector<size_t> in_nucleus_photons;
     for(size_t const s : exiting_photon_parents) {
       simb::MCParticle const & mcp = mct.GetParticle(s);
-    //CHEKC hardcode, TPC filter:
-    if(abs(mcp.Vx())>210 ||  abs(mcp.Vy())>210||mcp.Vz()>510 || mcp.Vz()<-1){
-      std::cout<<"OUTSIDE TPC x y z ="<<mcp.Vx()<<" "<<mcp.Vy()<<" "<<mcp.Vz()<<std::endl;
-      exit(0);
-    }
+    // Require parent vertex inside TPC.
+    if(abs(mcp.Vx())>210 ||  abs(mcp.Vy())>210||mcp.Vz()>510 || mcp.Vz()<-1) continue;
     if(abs(mcp.PdgCode()) == 2114 || abs(mcp.PdgCode()) == 2214) {
-  if(ftree) FillTree(e, i, mcp.PdgCode(), true);
+  if(ftree) FillTree(e, i, s, true);
   return true;
       }
       else if(mcp.PdgCode() == 22) {

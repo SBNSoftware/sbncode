@@ -1,11 +1,38 @@
 
 #include "sbncode/CAFMaker/FillExposure.h"
 
+#include <cmath>
+
 namespace caf
 {
 
   caf::SRBNBInfo makeSRBNBInfo(sbn::BNBSpillInfo const& info)
   {
+    // Legacy FOM field: the FOM with the fitted multiwire width, else with the
+    // database width, else with the nominal width. Valid values are in [0, 1] (a
+    // FOM of exactly 0, beam fully off target, is valid); getBNBqualityFOM()
+    // flags failures with -999, -1, 2, 3.
+    auto const inRange = [](float v){ return (v >= 0.0f) && (v <= 1.0f); };
+    // input written by a release without the beam-quality result (fom_version 0)
+    bool const olderInput = (info.fom_version == 0);
+    // back-up FOMs present: written by a release that had them (SBN2025A, or
+    // later); otherwise they read back as their default -999
+    bool const hasBackupFOMs = (info.PreFitFOM != -999.0f) || (info.NoMultiWireFOM != -999.0f);
+    float finalFOM = -999.;
+    if (olderInput && !hasBackupFOMs) {
+      // the stored value, as the production CAFs of that input have it
+      finalFOM = info.FOM;
+    }
+    else if (inRange(info.FOM)) finalFOM = info.FOM;
+    else if (inRange(info.PreFitFOM)) finalFOM = info.PreFitFOM;
+    else if (inRange(info.NoMultiWireFOM)) {
+      // nominal width: used as is (fom_source 5, fom_status bit 64). The releases
+      // without the beam-quality result stored it as 100 + FOM, so that the
+      // standard 0.98 < FOM <= 1 cut rejects it: kept for their input, so that a
+      // re-made CAF has the same FOM field as their production CAFs.
+      finalFOM = olderInput? 100.0f + info.NoMultiWireFOM: info.NoMultiWireFOM;
+    }
+
     caf::SRBNBInfo single_store;
     single_store.spill_time_sec = info.spill_time_s;
     single_store.spill_time_nsec = info.spill_time_ns;
@@ -23,7 +50,7 @@ namespace caf
     single_store.VPTG1 = info.VPTG1;
     single_store.HPTG2 = info.HPTG2;
     single_store.VPTG2 = info.VPTG2;
-    single_store.FOM = info.FOM;
+    single_store.FOM = finalFOM;
     single_store.VP873 = info.VP873;
     single_store.VP875Offset = info.VP875Offset;
 	single_store.VP873Offset = info.VP873Offset;
@@ -48,6 +75,27 @@ namespace caf
     single_store.M875BB_spill_time_diff = info.M875BB_spill_time_diff;
     single_store.M876BB_spill_time_diff = info.M876BB_spill_time_diff;
     single_store.MMBTBB_spill_time_diff = info.MMBTBB_spill_time_diff;
+
+    // beam-quality result: a value that is missing in the input (-999 or not
+    // finite) is stored as -999, the CAF convention for "set, but invalid"
+    // (NaN is left for data members never set; see caf::SRBNBInfo::setDefault()).
+    // A cut 0.98 < FOM_best <= 1 rejects spills without a FOM.
+    auto const orInvalid = [](float v)
+      { return (std::isfinite(v) && v != -999.f)? v: -999.f; };
+    single_store.FOM_best = orInvalid(info.FOM_best);
+    single_store.fom_source = info.fom_source;
+    single_store.fom_status = info.fom_status;
+    single_store.tor_used = orInvalid(info.tor_used);
+    single_store.hpos_tgt = orInvalid(info.hpos_tgt);
+    single_store.hang_tgt = orInvalid(info.hang_tgt);
+    single_store.vpos_tgt = orInvalid(info.vpos_tgt);
+    single_store.vang_tgt = orInvalid(info.vang_tgt);
+    single_store.tgt_sigx = orInvalid(info.tgt_sigx);
+    single_store.tgt_sigy = orInvalid(info.tgt_sigy);
+    single_store.fom_version = info.fom_version;
+    single_store.BRRMPS8 = orInvalid(info.BRRMPS8);
+    single_store.BRRMPQ1 = orInvalid(info.BRRMPQ1);
+    single_store.BRRMPL9 = orInvalid(info.BRRMPL9);
     return single_store;
   }
 
