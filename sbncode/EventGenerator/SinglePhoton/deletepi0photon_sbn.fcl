@@ -1,0 +1,22 @@
+# sbn::DeletePi0Photon. Run directly after GENIEGen; usage example:
+# prodgenie_nu_singleinteraction_tpc_del1g_sbnd.fcl in sbndcode.
+
+BEGIN_PROLOG
+
+sbn_deletepi0photon:
+{
+  module_type:          "DeletePi0Photon"
+  InputLabel:           "rawgenerator"  # relabelled GENIEGen; drop it on output
+
+  DecayPi0s:            true            # pi0 -> gamma gamma (no Dalitz)
+  DeletePhoton:         true
+  OnlyDeletePi0Photons: true            # false: any photon may be deleted
+  CountPhotons:         "nonnuclear"    # photons counted by RequiredNPhotons:
+                                        # "nonnuclear" (all but de-excitation), "pi0" or "all"
+  RequiredNPhotons:     1               # -1 keeps all events
+  ForwardDk2Nu:         false           # must be true for dk2nu fluxes (e.g. SBND G4BNB)
+  Verbose:              false
+  # Seed: optional, otherwise from NuRandomService
+}
+
+END_PROLOG
