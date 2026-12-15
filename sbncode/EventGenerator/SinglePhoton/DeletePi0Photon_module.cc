@@ -1,35 +1,13 @@
 ////////////////////////////////////////////////////////////////////////
 /// \file   DeletePi0Photon_module.cc
-/// \brief  Builds single-photon training samples from GENIE events by
-///         decaying pi0s at generator level and deleting one photon.
+/// \brief  Single-photon training samples: decays generator-level pi0s,
+///         deletes one photon and optionally filters on the photon count.
 ///
-/// Intended to run in the gen stage directly after GENIEGen, which is
-/// relabelled (e.g. "rawgenerator") so that this module can take the
-/// "generator" label. It re-publishes every product GENIEGen makes,
-/// so downstream stages (G4, detsim, reco, CAFMaker, event weights) run
-/// unchanged on the modified truth:
-///
-///   event  : std::vector<simb::MCTruth>        (modified)
-///            std::vector<simb::MCFlux>         (copied, index-aligned with MCTruth)
-///            std::vector<simb::GTruth>         (copied, index-aligned with MCTruth)
-///            art::Assns<MCTruth, MCFlux/GTruth> (rebuilt)
-///            std::vector<sim::BeamGateInfo>    (copied)
-///            Dk2Nu / NuChoice + Assns          (copied, if ForwardDk2Nu)
-///   subrun : sumdata::POTSummary               (copied)
-///   run    : sumdata::RunData                  (rebuilt from Geometry, as GENIEGen does)
-///
-/// The input label's products MUST be dropped on output, otherwise
-/// larg4Main (which reads every MCTruth collection when inputCollections
-/// is empty) simulates both the original and the modified interaction.
-///
-/// Note that GTruth, MCFlux and the MCNeutrino describe the *unmodified*
-/// interaction; the modified events do not conserve 4-momentum.
-///
-/// As an EDFilter it can also require an exact number of final-state
-/// photons after modification (RequiredNPhotons; < 0 disables). With
-/// OnlyDeletePi0Photons, both the deletion and this count consider only
-/// photons whose mother is a pi0, so other photons in the event (e.g.
-/// GENIE nuclear de-excitation gammas) are left alone and not counted.
+/// Runs after GENIEGen (relabelled, e.g. "rawgenerator") and re-publishes
+/// its products under this module's label so downstream stages run
+/// unchanged. The input label must be dropped on output, or larg4Main
+/// simulates both interactions. GTruth, MCFlux and MCNeutrino still
+/// describe the unmodified interaction.
 ////////////////////////////////////////////////////////////////////////
 
 #include "sbncode/EventGenerator/SinglePhoton/PhotonTruthTools.h"
@@ -64,6 +42,7 @@
 #include "CLHEP/Random/RandomEngine.h"
 
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace sbn {
@@ -82,20 +61,36 @@ namespace sbn {
     bool const fDecayPi0s;
     bool const fDeletePhoton;
     bool const fOnlyDeletePi0Photons;
+    singlephoton::PhotonCount const fCountPhotons;
     int const fRequiredNPhotons;
     bool const fForwardDk2Nu;
     bool const fVerbose;
 
     CLHEP::HepRandomEngine& fEngine;
 
-    // counters for the end-of-job summary
     unsigned long fNEvents = 0;
     unsigned long fNPassed = 0;
     unsigned long fNPi0sDecayed = 0;
     unsigned long fNPhotonsDeleted = 0;
+    unsigned long fNRejectedNonPi0 = 0;
   };
 
 } // namespace sbn
+
+//------------------------------------------------------------------------------
+namespace {
+
+  sbn::singlephoton::PhotonCount ParsePhotonCount(std::string const& s)
+  {
+    using sbn::singlephoton::PhotonCount;
+    if (s == "pi0") return PhotonCount::kPi0Only;
+    if (s == "all") return PhotonCount::kAll;
+    if (s == "nonnuclear") return PhotonCount::kNonNuclear;
+    throw cet::exception("DeletePi0Photon")
+      << "CountPhotons must be \"pi0\", \"all\" or \"nonnuclear\", not \"" << s << "\".\n";
+  }
+
+} // namespace
 
 //------------------------------------------------------------------------------
 sbn::DeletePi0Photon::DeletePi0Photon(fhicl::ParameterSet const& p)
@@ -104,6 +99,8 @@ sbn::DeletePi0Photon::DeletePi0Photon(fhicl::ParameterSet const& p)
   , fDecayPi0s{p.get<bool>("DecayPi0s", true)}
   , fDeletePhoton{p.get<bool>("DeletePhoton", true)}
   , fOnlyDeletePi0Photons{p.get<bool>("OnlyDeletePi0Photons", false)}
+  , fCountPhotons{ParsePhotonCount(
+      p.get<std::string>("CountPhotons", fOnlyDeletePi0Photons ? "pi0" : "all"))}
   , fRequiredNPhotons{p.get<int>("RequiredNPhotons", -1)}
   , fForwardDk2Nu{p.get<bool>("ForwardDk2Nu", false)}
   , fVerbose{p.get<bool>("Verbose", false)}
@@ -114,6 +111,11 @@ sbn::DeletePi0Photon::DeletePi0Photon(fhicl::ParameterSet const& p)
       p,
       "Seed"))
 {
+  // GENIE does not decay pi0s, so there would be nothing to delete.
+  if (fDeletePhoton && fOnlyDeletePi0Photons && !fDecayPi0s)
+    throw cet::exception("DeletePi0Photon")
+      << "OnlyDeletePi0Photons requires DecayPi0s: true (GENIE does not decay pi0s).\n";
+
   produces<std::vector<simb::MCTruth>>();
   produces<std::vector<simb::MCFlux>>();
   produces<std::vector<simb::GTruth>>();
@@ -134,9 +136,8 @@ sbn::DeletePi0Photon::DeletePi0Photon(fhicl::ParameterSet const& p)
 //------------------------------------------------------------------------------
 namespace {
 
-  /// Copy the T associated (one-to-one) with each input MCTruth into a new
-  /// collection, in MCTruth order, and associate it with the new MCTruth.
-  /// CAFMaker indexes MCFlux and Dk2Nu by MCTruth position, so the order matters.
+  /// Copy the T associated with each input MCTruth, in MCTruth order
+  /// (CAFMaker indexes MCFlux and Dk2Nu by MCTruth position).
   template <typename T, typename H>
   void CopyAssociated(art::Event& e,
                       H const& inTruthH,
@@ -168,10 +169,17 @@ bool sbn::DeletePi0Photon::filter(art::Event& e)
 
   auto const inTruthH = e.getValidHandle<std::vector<simb::MCTruth>>(fInputTag);
 
+  // CAFMaker needs the Dk2Nu products of dk2nu fluxes (e.g. SBND G4BNB).
+  if (!fForwardDk2Nu && e.getHandle<std::vector<bsim::Dk2Nu>>(fInputTag))
+    throw cet::exception("DeletePi0Photon")
+      << "Input '" << fInputTag.encode() << "' has bsim::Dk2Nu products (dk2nu flux) but "
+      << "ForwardDk2Nu is false; set ForwardDk2Nu: true.\n";
+
   auto outTruth = std::make_unique<std::vector<simb::MCTruth>>();
   outTruth->reserve(inTruthH->size());
 
   unsigned int nPhotons = 0;
+  unsigned int nPi0Photons = 0;
   for (std::size_t i = 0; i < inTruthH->size(); ++i) {
     simb::MCTruth truth = (*inTruthH)[i];
 
@@ -197,11 +205,11 @@ bool sbn::DeletePi0Photon::filter(art::Event& e)
       truth = std::move(deleted);
     }
 
-    nPhotons += singlephoton::CountFinalStatePhotons(truth, fOnlyDeletePi0Photons);
+    nPhotons += singlephoton::CountFinalStatePhotons(truth, fCountPhotons);
+    nPi0Photons += singlephoton::CountFinalStatePhotons(truth, singlephoton::PhotonCount::kPi0Only);
     outTruth->push_back(std::move(truth));
   }
 
-  // Everything else is copied unchanged, index-aligned with the MCTruth.
   art::PtrMaker<simb::MCTruth> const truthPtr{e};
 
   auto outFlux = std::make_unique<std::vector<simb::MCFlux>>();
@@ -222,13 +230,6 @@ bool sbn::DeletePi0Photon::filter(art::Event& e)
   e.put(std::move(outGTruthAssn));
   e.put(std::move(outGates));
 
-  // dk2nu fluxes (e.g. SBND's G4BNB) give Dk2Nu products that CAFMaker requires;
-  // refuse to silently lose them.
-  if (!fForwardDk2Nu && e.getHandle<std::vector<bsim::Dk2Nu>>(fInputTag))
-    throw cet::exception("DeletePi0Photon")
-      << "Input '" << fInputTag.encode() << "' has bsim::Dk2Nu products (dk2nu flux) but "
-      << "ForwardDk2Nu is false; set ForwardDk2Nu: true.\n";
-
   if (fForwardDk2Nu) {
     auto outDk2Nu = std::make_unique<std::vector<bsim::Dk2Nu>>();
     auto outDk2NuAssn = std::make_unique<art::Assns<simb::MCTruth, bsim::Dk2Nu>>();
@@ -245,16 +246,30 @@ bool sbn::DeletePi0Photon::filter(art::Event& e)
     e.put(std::move(outNuChoiceAssn));
   }
 
-  bool const pass =
-    fRequiredNPhotons < 0 || nPhotons == static_cast<unsigned int>(fRequiredNPhotons);
-  if (pass) ++fNPassed;
-  return pass;
+  if (fRequiredNPhotons < 0) {
+    ++fNPassed;
+    return true;
+  }
+
+  auto const nRequired = static_cast<unsigned int>(fRequiredNPhotons);
+  if (nPhotons == nRequired) {
+    ++fNPassed;
+    return true;
+  }
+
+  // Rejected only for non-pi0 photons (e.g. from eta or omega decays).
+  if (nPi0Photons == nRequired) {
+    ++fNRejectedNonPi0;
+    if (fVerbose)
+      mf::LogInfo("DeletePi0Photon") << "Event " << e.id() << " rejected: " << nPhotons
+                                     << " counted photons, " << nPi0Photons << " from pi0s";
+  }
+  return false;
 }
 
 //------------------------------------------------------------------------------
 bool sbn::DeletePi0Photon::beginRun(art::Run& r)
 {
-  // Same as GENIEGen::beginRun.
   art::ServiceHandle<geo::Geometry const> geo;
   r.put(std::make_unique<sumdata::RunData>(geo->DetectorName()), art::fullRun());
   return true;
@@ -263,8 +278,7 @@ bool sbn::DeletePi0Photon::beginRun(art::Run& r)
 //------------------------------------------------------------------------------
 bool sbn::DeletePi0Photon::endSubRun(art::SubRun& sr)
 {
-  // GENIEGen puts its POTSummary in endSubRun; this module must therefore be
-  // scheduled after it in the same path.
+  // GENIEGen writes its POTSummary in endSubRun, so it must run first.
   auto const pot = sr.getHandle<sumdata::POTSummary>(fInputTag);
   if (!pot)
     throw cet::exception("DeletePi0Photon")
@@ -277,11 +291,13 @@ bool sbn::DeletePi0Photon::endSubRun(art::SubRun& sr)
 //------------------------------------------------------------------------------
 void sbn::DeletePi0Photon::endJob()
 {
-  mf::LogInfo("DeletePi0Photon") << "Summary: " << fNEvents << " events read, "
-                                 << fNPi0sDecayed << " pi0s decayed, " << fNPhotonsDeleted
-                                 << " photons deleted, " << fNPassed
-                                 << " events passed (RequiredNPhotons = " << fRequiredNPhotons
-                                 << ").";
+  mf::LogInfo("DeletePi0Photon")
+    << "Summary:"
+    << "\n  events read:                         " << fNEvents
+    << "\n  pi0s decayed:                        " << fNPi0sDecayed
+    << "\n  photons deleted:                     " << fNPhotonsDeleted
+    << "\n  rejected only for non-pi0 photons:   " << fNRejectedNonPi0
+    << "\n  events passed (RequiredNPhotons = " << fRequiredNPhotons << "): " << fNPassed;
 }
 
 DEFINE_ART_MODULE(sbn::DeletePi0Photon)

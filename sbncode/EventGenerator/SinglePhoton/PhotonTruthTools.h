@@ -1,15 +1,10 @@
 ////////////////////////////////////////////////////////////////////////
 /// \file   PhotonTruthTools.h
-/// \brief  Helpers to decay generator-level pi0s to two photons and to
-///         delete one final-state photon from an MCTruth.
+/// \brief  MCTruth helpers: decay pi0s to two photons, delete or count photons.
 ///
-/// Ported from the MicroBooNE implementation by L. Hagaman / E. Yandel
-/// (uboone/ubsim PR #17, ubsim/NGEM), with these changes:
-///  - randomness comes from a caller-supplied CLHEP engine (reproducible,
-///    seeded through NuRandomService) instead of TRandom3(0);
-///  - photons from each decayed pi0 get unique track IDs;
-///  - the decayed pi0 keeps its trajectory, Gvtx, rescatter code, weight
-///    and polarization, and records the photons as daughters.
+/// Ported from the MicroBooNE implementation (L. Hagaman, E. Yandel;
+/// uboone/ubsim PR #17), with a seeded CLHEP engine and unique photon
+/// track IDs.
 ////////////////////////////////////////////////////////////////////////
 
 #ifndef SBNCODE_EVENTGENERATOR_SINGLEPHOTON_PHOTONTRUTHTOOLS_H
@@ -25,22 +20,24 @@
 #include "TVector3.h"
 
 #include <algorithm>
-#include <utility>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 namespace sbn::singlephoton {
 
-  // GENIE status codes (genie::GHepStatus_t)
+  // genie::GHepStatus_t
   constexpr int kStableFinalState = 1;
   constexpr int kDecayedState = 3;
 
   constexpr int kPdgPhoton = 22;
   constexpr int kPdgPi0 = 111;
 
-  /// Copy everything in `in` except the particle list (origin, generator
-  /// info, neutrino) into `out`
-  /// (which must be freshly constructed, with its particles already added).
+  /// PDG nuclear codes are 10LZZZAAAI.
+  inline bool IsNucleusPdg(int pdg) { return pdg >= 1000000000; }
+
+  /// Copy origin, generator info and neutrino from `in` to `out`; call
+  /// after adding particles to `out`.
   inline void CopyTruthHeader(simb::MCTruth const& in, simb::MCTruth& out)
   {
     out.SetOrigin(in.Origin());
@@ -48,8 +45,7 @@ namespace sbn::singlephoton {
     out.SetGeneratorInfo(gen.generator, gen.generatorVersion, gen.generatorConfig);
     if (!in.NeutrinoSet()) return;
     simb::MCNeutrino const& nu = in.GetNeutrino();
-    // SetNeutrino rebuilds the MCNeutrino from particle 0 (incoming neutrino)
-    // and the outgoing lepton, neither of which is touched by these tools.
+    // SetNeutrino rebuilds from the neutrino and lepton, which are unchanged.
     out.SetNeutrino(nu.CCNC(),
                     nu.Mode(),
                     nu.InteractionType(),
@@ -67,18 +63,33 @@ namespace sbn::singlephoton {
     return p.PdgCode() == kPdgPhoton && p.StatusCode() == kStableFinalState;
   }
 
-  /// Whether `p`'s mother (looked up by track ID in `truth`) is a pi0.
-  inline bool IsPi0Daughter(simb::MCTruth const& truth, simb::MCParticle const& p)
+  /// Mother of `p` by track ID, or nullptr. GENIE2ART uses GHep indices as
+  /// track IDs, so this follows GENIE's parentage.
+  inline simb::MCParticle const* FindMother(simb::MCTruth const& truth, simb::MCParticle const& p)
   {
     for (int j = 0; j < truth.NParticles(); ++j) {
       simb::MCParticle const& m = truth.GetParticle(j);
-      if (m.TrackId() == p.Mother()) return m.PdgCode() == kPdgPi0;
+      if (m.TrackId() == p.Mother()) return &m;
     }
-    return false;
+    return nullptr;
   }
 
-  /// Copy of `p` with a different status code and extra daughters.
-  /// (MCParticle has no status-code setter.)
+  inline bool IsPi0Daughter(simb::MCTruth const& truth, simb::MCParticle const& p)
+  {
+    simb::MCParticle const* m = FindMother(truth, p);
+    return m && m->PdgCode() == kPdgPi0;
+  }
+
+  /// GENIE assigns nuclear de-excitation photons to the target nucleus.
+  inline bool IsNuclearPhoton(simb::MCTruth const& truth, simb::MCParticle const& p)
+  {
+    simb::MCParticle const* m = FindMother(truth, p);
+    return m && IsNucleusPdg(m->PdgCode());
+  }
+
+  enum class PhotonCount { kPi0Only, kAll, kNonNuclear };
+
+  /// Copy of `p` with a new status and extra daughters (no status setter).
   inline simb::MCParticle WithStatus(simb::MCParticle const& p,
                                      int status,
                                      std::vector<int> const& extraDaughters = {})
@@ -98,11 +109,8 @@ namespace sbn::singlephoton {
     return out;
   }
 
-  /// Decay every final-state (status 1) pi0 in `in` isotropically to two
-  /// photons in its rest frame. The pi0 is kept with status 3 so that LArG4
-  /// does not track it; the photons are status 1 with the pi0 as mother.
-  /// The Dalitz mode (~1.2%) is not simulated.
-  /// \return number of pi0s decayed
+  /// Decay each status-1 pi0 isotropically to two photons (no Dalitz).
+  /// The pi0 is kept with status 3 so LArG4 skips it. Returns the count.
   inline unsigned int DecayPi0sToTwoPhotons(simb::MCTruth const& in,
                                             simb::MCTruth& out,
                                             CLHEP::HepRandomEngine& engine)
@@ -127,7 +135,7 @@ namespace sbn::singlephoton {
 
       TLorentzVector const& x = p.Position();
       TLorentzVector const& P = p.Momentum();
-      double const m = P.M(); // use the 4-vector mass so the photons sum exactly to P
+      double const m = P.M(); // photons then sum exactly to P
 
       double const cosTheta = flat.fire(-1., 1.);
       double const sinTheta = std::sqrt(std::max(0., 1. - cosTheta * cosTheta));
@@ -156,10 +164,8 @@ namespace sbn::singlephoton {
     return nDecayed;
   }
 
-  /// Remove one final-state photon, chosen uniformly at random, from `in`.
-  /// If `onlyFromPi0` is set, only photons whose mother is a pi0 in the same
-  /// record are candidates. If there are no candidates `out` is a copy of `in`.
-  /// \return index (in `in`) of the deleted particle, or -1 if none
+  /// Delete one random final-state photon (optionally only pi0 daughters).
+  /// Returns its index in `in`, or -1 if there was no candidate.
   inline int DeleteOneRandomPhoton(simb::MCTruth const& in,
                                    simb::MCTruth& out,
                                    CLHEP::HepRandomEngine& engine,
@@ -186,14 +192,15 @@ namespace sbn::singlephoton {
     return deleted;
   }
 
-  /// Number of final-state photons; with `onlyFromPi0`, only those whose
-  /// mother is a pi0 (so e.g. nuclear de-excitation photons are not counted).
-  inline unsigned int CountFinalStatePhotons(simb::MCTruth const& truth, bool onlyFromPi0 = false)
+  inline unsigned int CountFinalStatePhotons(simb::MCTruth const& truth, PhotonCount mode)
   {
     unsigned int n = 0;
     for (int i = 0; i < truth.NParticles(); ++i) {
       simb::MCParticle const& p = truth.GetParticle(i);
-      if (IsFinalStatePhoton(p) && (!onlyFromPi0 || IsPi0Daughter(truth, p))) ++n;
+      if (!IsFinalStatePhoton(p)) continue;
+      if (mode == PhotonCount::kPi0Only && !IsPi0Daughter(truth, p)) continue;
+      if (mode == PhotonCount::kNonNuclear && IsNuclearPhoton(truth, p)) continue;
+      ++n;
     }
     return n;
   }
