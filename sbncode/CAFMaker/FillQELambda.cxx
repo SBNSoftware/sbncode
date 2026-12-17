@@ -1,6 +1,6 @@
 #include "sbncode/CAFMaker/FillQELambda.h"
   
-void caf::FillFRANSLambda( const qelambda::QELambdaReco LAr_QELambdaRecoProducts, caf::SRQELambda& CAF_QELambdaReco)
+void caf::FillFRANSLambda( const qelambda::QELambdaReco& LAr_QELambdaRecoProducts, caf::SRQELambda& CAF_QELambdaReco)
 {
 
   CAF_QELambdaReco.SliceId = LAr_QELambdaRecoProducts.SliceId;
@@ -36,7 +36,7 @@ void caf::FillFRANSLambda( const qelambda::QELambdaReco LAr_QELambdaRecoProducts
 
 }
 
-void caf::FillLambdaPID( const qelambda::QELambdaPID LAr_QELambdaPID, caf::SRQELambda& CAF_QELambdaReco)
+void caf::FillLambdaPID( const qelambda::QELambdaPID& LAr_QELambdaPID, caf::SRQELambda& CAF_QELambdaReco)
 {
   CAF_QELambdaReco.SecondPandoraVtxX            = LAr_QELambdaPID.VtxX;
   CAF_QELambdaReco.SecondPandoraVtxY            = LAr_QELambdaPID.VtxY;
